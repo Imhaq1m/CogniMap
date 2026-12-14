@@ -194,28 +194,6 @@ def _page_head() -> str:
             f"""<link rel="stylesheet" href="{_sv('style.css')}">""")
 
 
-def _mode_badge() -> str:
-    """Launch-mode pill (grill 2026-10-29: COGNIMAP_MODE toggle visibility).
-
-    DEMO = stub engine forced via COGNIMAP_MODE=demo (keys ignored);
-    LIVE + model = auto mode with keys; STUB = auto mode, keyless.
-    Rendered per request so it always reflects the launch environment.
-    Inline styles: no stylesheet dependency, theme-agnostic.
-    """
-    pill = ("display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;"
-            "border-radius:999px;letter-spacing:.06em;vertical-align:middle;")
-    if config.is_demo_forced():
-        return (f' <span style="{pill}background:#7c3aed;color:#fff"'
-                ' title="COGNIMAP_MODE=demo: stub engine forced, keys ignored">DEMO</span>')
-    st = llm.llm_status()
-    if st.get("llm") == "live":
-        model = str(st.get("llm_model") or "")
-        return (f' <span style="{pill}background:#166534;color:#fff"'
-                f' title="live engine serving">LIVE · {model}</span>')
-    return (f' <span style="{pill}background:#57534c;color:#fff"'
-            ' title="auto mode, no keys: stub engine">STUB</span>')
-
-
 def _current_step() -> int:
     """Derive implemented slice step from mounted routes (no hardcode).
 
@@ -309,7 +287,7 @@ def picker_page() -> str:
 #delConfirm{{background:var(--danger);border-color:var(--danger);color:#fff}}
 #delConfirm:hover{{opacity:.9}}
 </style></head><body>
-<div class="layout"><div class="sidebar"><div class="brand">CogniMap{_mode_badge()}</div>
+<div class="layout"><div class="sidebar"><div class="brand">CogniMap</div>
 <div class="card"><h3>Profile (lite name-pick, no auth)</h3>
 <p class="muted">Pick a profile in the middle to begin. No login — profiles are by name only.</p></div></div>
 <div class="main"><div style="width:100%;box-sizing:border-box">
@@ -584,7 +562,7 @@ def workspace_page(user_id: int, session_id: str) -> str:
     _hid_p2 = "" if _stage == "Phase2" else " hidden"
     _hid_done = "" if _stage == "done" else " hidden"
     return f"""<!doctype html><html><head>{_page_head()}<title>CogniMap workspace</title></head><body>
-<div class="layout workspace"><div class="sidebar"><div class="brand">CogniMap{_mode_badge()}</div>
+<div class="layout workspace"><div class="sidebar"><div class="brand">CogniMap</div>
 <div class="card" id="wsCard"><h3>Workspace</h3>
 <div class="file-row" id="wsViewRow"><span id="wsName" title="{_ws_esc}">{_ws_esc}</span><button class="icon-btn" id="wsRenameBtn" title="rename workspace">✎</button></div>
 <div id="wsRenameBox" class="hidden"><input type="text" id="wsRenameInput" maxlength="100" value="{_ws_esc}"><div id="wsRenameMsg" class="warn hidden"></div><div style="display:flex;gap:6px;margin-top:6px"><button class="btn sm primary" id="wsRenameSave">Save</button><button class="btn sm" id="wsRenameCancel">Cancel</button></div></div></div>

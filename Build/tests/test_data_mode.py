@@ -99,8 +99,8 @@ def test_demo_health_and_badge(monkeypatch):
     assert h["data_mode"] == "demo"
     assert h["llm"] == "stub" and h["llama"] == "stub"
     picker = client.get("/").text
-    assert ">DEMO</span>" in picker
-    assert "connect keys" not in picker  # badge only; no key advice on pages
+    assert ">DEMO</span>" not in picker
+    assert "connect keys" not in picker  # no key advice on pages
 
 
 def test_demo_extract_warning_drops_key_advice(monkeypatch):
@@ -129,4 +129,4 @@ def test_auto_keyless_unchanged(monkeypatch):
     assert h["data_mode"] == "auto"
     assert h["llm"] == "stub"
     picker = client.get("/").text
-    assert ">STUB</span>" in picker
+    assert ">STUB</span>" not in picker
