@@ -63,16 +63,10 @@
           location.reload();
           return;
         }
-        await refreshFiles(); await refreshState();
+        await refreshFiles();
       };
     });
     renderGraph(st.counts ? await api('/api/sessions/' + SID + '/concepts' + q()) : []);
-  }
-
-  async function refreshState() {
-    const st = await api('/api/sessions/' + SID + '/state' + q());
-    // Q2-c: still rendered but hidden behind Debug toggle (never visible).
-    el('state').innerHTML = '<pre>' + esc(JSON.stringify(st, null, 2)) + '</pre>';
   }
 
   function renderGraph(concepts) {
@@ -279,7 +273,7 @@
       showFileWarn(e.message);
       throw e;
     }
-    await refreshFiles(); await refreshState();
+    await refreshFiles();
   }
 
   async function doUploadBytes(fileObj) {
@@ -307,16 +301,11 @@
       await doUpload(name);
       return;
     }
-    await refreshFiles(); await refreshState();
+    await refreshFiles();
   }
 
   async function init(userId, sessionId) {
     UID = userId; SID = sessionId;
-    // Q2-c backup binding (graph.js also binds on DOMContentLoaded).
-    try {
-      const _dt = el('debugToggle'), _st = el('state');
-      if (_dt && _st && !_dt._bound) { _dt._bound = true; _dt.onclick = () => _st.classList.toggle('hidden'); }
-    } catch (e) { /* debug optional */ }
     // Details Step 1 "Select Files" UX (§0/§8 stub-compliant): file picker
     // sends just the filename to the same stub endpoint (zero schema change).
     // Prompt kept as fallback when picker unavailable/cancelled.
@@ -434,7 +423,7 @@
         el('lockBox').classList.add('hidden');
         window.CogniMapShell.closeModal();
         const concepts = await api('/api/sessions/' + SID + '/concepts' + q());
-        renderGraph(concepts); await refreshFiles(); await refreshState();
+        renderGraph(concepts); await refreshFiles();
         // L1-2 guide (Steps_Details L1-2 §1 + Order Step 3): Remember/Understand
         // modal with Continue immediately after Confirm, before mains-only graph work.
         try { bindL12Guide(); } catch (e) { /* binding optional */ }
@@ -446,7 +435,7 @@
       }
     };
     bindL12Guide();
-    bindTree(); await refreshFiles(); await refreshState();
+    bindTree(); await refreshFiles();
   }
 
   window.CogniMapSteps12 = { init };

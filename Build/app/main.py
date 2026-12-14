@@ -533,9 +533,9 @@ def workspace_page(user_id: int, session_id: str) -> str:
     # Manage Materials + empty workspace; each stage appears one-at-a-time
     # after the previous completes. Only the current stage card is visible
     # (Q2-b). Manage Materials disappears after Confirm but file names stay
-    # in the persistent Studying card (Q2-a). #state JSON hidden behind a
-    # Debug toggle (Q2-c). Ids kept (progress/l3progress/l4card/l5card) so
-    # existing JS keeps working — visibility toggled via .hidden. The old
+    # in the persistent Studying card (Q2-a). Ids kept
+    # (progress/l3progress/l4card/l5card) so existing JS keeps working —
+    # visibility toggled via .hidden. The old
     # percentage slots (#progress/#l3progress/#l5progress) now keep only the
     # stage-complete Continue buttons; the percentage lives in the shared
     # BAR meter at the panel bottom (UI_ISSUES.txt #1).
@@ -608,8 +608,7 @@ for the current stage via _meter_for_stage; meter.js repaints on every paint. --
 <div id="graph">Graph canvas — mains render here after Confirm (Phase 1 mains-only)</div>
 <div id="edgePanel" class="hidden"><div class="modal-head"><h4 id="edgeTitle">Type of edges</h4><button class="btn sm" id="edgeCancel">x</button></div><div id="edgeSub" class="muted"></div><div id="edgeOpts"></div>
 <input type="text" id="edgeCustom" maxlength="24" placeholder="custom (1-24 chars, max 3 words)">
-<div id="edgeMsg"></div><button class="btn green" id="edgeConfirm">Confirm</button></div>
-<div class="card" id="debugCard"><button class="btn sm" id="debugToggle">Debug</button><div id="state" class="hidden"></div></div></div></div>
+<div id="edgeMsg"></div><button class="btn green" id="edgeConfirm">Confirm</button></div></div></div>
 <div id="panel">
 <div class="drawer-head"><h3 id="drawerTitle">Concept</h3>
 <button class="btn sm" onclick="CogniMapShell.closePanel()">x</button></div>
@@ -1581,11 +1580,28 @@ def api_l4_delete(session_id: str, link_id: str, user_id: int | None = None):
 def api_l4_finish(session_id: str, user_id: int | None = None):
     _owned(session_id, user_id)
     try:
-        return store.l4_finish(session_id, user_id=user_id)
+        out = store.l4_finish(session_id, user_id=user_id)
     except PermissionError as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    # Live Demo spotlight (presentation-only, real flow untouched): L5 should
+    # demo only the live-drawn applied-in link. Pre-link stays bright.
+    try:
+        s = store.get_session(session_id) or {}
+        names = {u.get("id"): u.get("name") for u in store.list_users()}
+        if names.get(s.get("user_id")) == _PRESENT_USER and (s.get("name") or "") == "Live Demo":
+            links = store.list_links(session_id)
+            has_pre = any(L.get("a_id") == "m_eda" and L.get("b_id") == "m_perf" for L in links)
+            has_live = any(L.get("a_id") == "m_sup" and L.get("b_id") == "m_perf" for L in links)
+            if has_pre and has_live and (s.get("stage") or "") == "L5":
+                con = store.connect()
+                con.execute("UPDATE links SET bright = 1 WHERE session_id = ? AND a_id = 'm_eda' AND b_id = 'm_perf'", (session_id,))
+                con.commit()
+                con.close()
+    except Exception:
+        pass
+    return out
 
 
 # ---- Step 5 slice: L5 Evaluate (additive) ----
@@ -1707,6 +1723,8 @@ def api_present_jump(session_id: str, payload: PresentJumpIn, user_id: int | Non
 
     Sets sessions.stage directly; L5 entry dims + fixes N via l5_enter,
     leaving L5 restores bright=1. Reload the page after (frontend does).
+    Presentation jumps force fresh N (clear l5_n first) so L4->L5->L4->L5
+    with a new live link never reuses a stale N=1.
     """
     _require_presentation(session_id, user_id)
     target = (payload.stage or "").strip()
@@ -1716,14 +1734,37 @@ def api_present_jump(session_id: str, payload: PresentJumpIn, user_id: int | Non
     if target == "L5":
         store.set_stage(session_id, "L5")
         try:
+            con = store.connect()
+            con.execute("UPDATE sessions SET l5_n = NULL, l5_phase = '' WHERE id = ?", (session_id,))
+            con.commit()
+            con.close()
+        except Exception:
+            pass
+        try:
             n = store.l5_enter(session_id)
         except Exception:
             n = None
+        # Live Demo spotlight: L5 should demo only the live-drawn applied-in
+        # link. Pre-link m_eda->m_perf stays bright so only applied-in is dimmed.
+        try:
+            s = store.get_session(session_id) or {}
+            if (s.get("name") or "") == "Live Demo":
+                links = store.list_links(session_id)
+                has_pre = any(L.get("a_id") == "m_eda" and L.get("b_id") == "m_perf" for L in links)
+                has_live = any(L.get("a_id") == "m_sup" and L.get("b_id") == "m_perf" for L in links)
+                if has_pre and has_live:
+                    con = store.connect()
+                    con.execute("UPDATE links SET bright = 1 WHERE session_id = ? AND a_id = 'm_eda' AND b_id = 'm_perf'", (session_id,))
+                    con.commit()
+                    con.close()
+        except Exception:
+            pass
         return {"stage": "L5", "l5_n": n}
     if cur == "L5":
         try:
             con = store.connect()
             con.execute("UPDATE links SET bright = 1 WHERE session_id = ?", (session_id,))
+            con.execute("UPDATE sessions SET l5_n = NULL, l5_phase = '' WHERE id = ?", (session_id,))
             con.commit()
             con.close()
         except Exception:

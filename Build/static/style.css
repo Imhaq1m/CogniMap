@@ -245,8 +245,8 @@ html[data-theme="light"]{
 .sidebar .stage-desc{margin:0 0 var(--sp-2) 0;font-size:var(--fs-caption);line-height:1.4}
 /* Stage chrome (THEME.md): sidebar stage cards wear their Bloom stage
    colour as a 4px left border; the matching progress well inherits
-   --stage-accent for its 3px border. Stage cards only — Studying/debug
-   stay neutral so colour keeps one meaning. */
+   --stage-accent for its 3px border. Stage cards only — the Studying card
+   stays neutral so colour keeps one meaning. */
 #materialsCard{--stage-accent:var(--stage-steps)}
 #l12card{--stage-accent:var(--stage-l12)}
 #l3card{--stage-accent:var(--stage-l3)}
@@ -282,8 +282,7 @@ html[data-theme="light"]{
 .layout.workspace .sidebar{height:100vh;overflow-y:auto;overflow-x:hidden;flex-shrink:0;display:flex;flex-direction:column;gap:var(--sp-3)} /* flex column + gap between cards + #stageMeter margin-top:auto = meter pinned at the panel bottom (UI_ISSUES.txt #1) */
 .layout.workspace .sidebar .brand{margin-bottom:0} /* gap owns the spacing now */
 .layout.workspace .main{height:100vh;overflow:hidden;box-sizing:border-box}
-.layout.workspace #edgePanel,.layout.workspace #debugCard{flex-shrink:0}
-.layout.workspace #debugCard{max-height:160px;overflow:auto}
+.layout.workspace #edgePanel{flex-shrink:0}
 .node-blue{color:var(--link)}
 /* Slice 2: drawer slides softly (base token) + carries a soft shadow so
    it reads as a layer floating over the workspace, not a wall. */
@@ -674,7 +673,7 @@ textarea{width:100%;box-sizing:border-box;background:var(--field);color:var(--in
   .layout,.layout.workspace{display:none !important}
   #panel,#edgePanel,#edgeSelectedPanel,#modal,#lockBox,#scnmodal,#l4modal,#l3modal,
   #l5modal,#probemodal,#phase2modal,#donemodal,#l12guide,#addHeadingModal,#printmodal,
-  #debugCard,.graph-controls,.theme-toggle,.topflow,#graph,.graph-canvas,.graph-empty{display:none !important}
+  .graph-controls,.theme-toggle,.topflow,#graph,.graph-canvas,.graph-empty{display:none !important}
   #printPack{display:block !important;color:#000;background:#fff;font-size:11pt;line-height:1.4;
     orphans:3;widows:3}
   #printPack:empty{display:none !important}

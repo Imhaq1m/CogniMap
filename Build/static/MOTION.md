@@ -62,14 +62,14 @@ DOM. Switching those overlays from `display:none` toggling to
 there must be **no `display:none`↔`.open{display:flex}` pairs left** for
 any overlay — overlays animate via the visibility/opacity system. Grep
 for `display:none` next to a modal id: only structural `.hidden` uses
-(sidebar cards, `#state`, tree pieces) may remain, and those are
+(sidebar cards, tree pieces) may remain, and those are
 intentionally instant (documented below).
 
 ## Intentionally NOT animated
 
 - Sidebar stage-card show/hide (`.hidden` on cards) — structural, would
   smear the stage-swap moment.
-- `#state` debug panel, history dropdown `<select>` visibility.
+- History dropdown `<select>` visibility.
 - The modal concept tree rows (`.tree-row`) — re-renders on add/rename
   would flicker-animate while typing flow is delicate; calm > busy.
 - `.warn` / `.lock` boxes that are statically visible on page load

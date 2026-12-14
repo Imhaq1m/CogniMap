@@ -105,15 +105,6 @@
     // /state itself). Missing module (other pages) stays a no-op.
     try { if (window.CogniMapStageFlow && window.CogniMapStageFlow.refresh) window.CogniMapStageFlow.refresh(); } catch (e) { /* stage flow optional */ }
   };
-  // Q2-c: #state JSON hidden behind Debug toggle (still rendered for
-  // troubleshooting, never user-visible by default).
-  document.addEventListener('DOMContentLoaded', function () {
-    var t = document.getElementById('debugToggle');
-    var st = document.getElementById('state');
-    if (t && st) {
-      t.onclick = function () { st.classList.toggle('hidden'); };
-    }
-  });
   // Problem 5: workspace fills middle + standard graph nav (background-drag
   // pan + wheel zoom + +/-/Reset). ViewBox-based so existing node/edge targets
   // ([data-node]/[data-l4node]/gedge) keep working. Pan starts ONLY on empty

@@ -88,6 +88,17 @@ def test_ownership_html_404():
     assert client.get(f"/u/{b['id']}/s/{s['id']}").status_code == 404
 
 
+def test_workspace_omits_debug_state_panel():
+    user = mk_user("study")
+    session = mk_session(user["id"], "study.pdf")
+    response = client.get(f"/u/{user['id']}/s/{session['id']}")
+
+    assert response.status_code == 200
+    assert 'id="debugCard"' not in response.text
+    assert 'id="debugToggle"' not in response.text
+    assert 'id="state"' not in response.text
+
+
 def test_api_requires_user_id():
     a = mk_user("apiA")
     b = mk_user("apiB")
