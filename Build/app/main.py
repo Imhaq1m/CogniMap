@@ -25,12 +25,15 @@ Shapes from models.py unchanged (session_id-only, user_id via sessions join).
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import hmac
 import json
 import logging
 import os
 import shutil
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -42,6 +45,41 @@ app = FastAPI(title="CogniMap Steps0-6")
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 _STATIC_DIR = os.path.normpath(_STATIC_DIR)
 app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def access_gate(request: Request, call_next):
+    """Optional HTTP Basic auth gate for public deployments.
+
+    Disabled unless COGNIMAP_ACCESS_PASSWORD is set (local dev/tests stay
+    open). /api/health stays public so platform health checks succeed.
+    """
+    password = os.environ.get("COGNIMAP_ACCESS_PASSWORD", "")
+    if not password or request.url.path == "/api/health":
+        return await call_next(request)
+    expected_user = os.environ.get("COGNIMAP_ACCESS_USER", "") or "cognimap"
+    header = request.headers.get("authorization", "")
+    ok = False
+    if header.startswith("Basic "):
+        try:
+            raw = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8")
+            user, sep, supplied = raw.partition(":")
+            ok = (
+                bool(sep)
+                and hmac.compare_digest(user.encode("utf-8"), expected_user.encode("utf-8"))
+                and hmac.compare_digest(supplied.encode("utf-8"), password.encode("utf-8"))
+            )
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            ok = False
+    if not ok:
+        return Response(
+            status_code=401,
+            content="Authentication required",
+            headers={"WWW-Authenticate": 'Basic realm="CogniMap", charset="UTF-8"'},
+            media_type="text/plain",
+        )
+    return await call_next(request)
+
 
 store.init_db()
 
