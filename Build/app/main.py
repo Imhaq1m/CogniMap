@@ -255,11 +255,26 @@ def picker_page() -> str:
     # UI_ISSUES.txt Problem 3 (picker-only delete) + centered profiles:
     # profile create + list live in the middle (.main, centered card like
     # normal sites), not the left panel. Sidebar keeps brand + helper only.
-    return f"""<!doctype html><html><head>{_page_head()}<title>CogniMap</title></head><body>
+    # Profile delete mirrors the workspace delOverlay (custom modal, no native
+    # confirm()).
+    return f"""<!doctype html><html><head>{_page_head()}<title>CogniMap</title>
+<style>
+#delOverlay{{position:fixed;inset:0;background:var(--backdrop);display:none;align-items:center;justify-content:center;z-index:200;padding:16px;box-sizing:border-box}}
+#delOverlay.open{{display:flex}}
+#delOverlay .modal-box{{animation:cogDelIn var(--dur-base) var(--ease-soft)}}
+@keyframes cogDelIn{{from{{opacity:0;transform:translateY(10px) scale(.98)}}to{{opacity:1;transform:none}}}}
+#delTitleRow{{display:flex;align-items:center;gap:10px}}
+#delIcon{{width:36px;height:36px;flex-shrink:0;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;background:var(--warn-bg);border:1px solid var(--warn-line)}}
+#delName{{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}}
+#delFoot{{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}}
+#delFoot .btn{{width:auto;min-width:96px;margin:0;padding:8px 18px}}
+#delConfirm{{background:var(--danger);border-color:var(--danger);color:#fff}}
+#delConfirm:hover{{opacity:.9}}
+</style></head><body>
 <div class="layout"><div class="sidebar"><div class="brand">CogniMap{_mode_badge()}</div>
 <div class="card"><h3>Profile (lite name-pick, no auth)</h3>
 <p class="muted">Pick a profile in the middle to begin. No login — profiles are by name only.</p></div></div>
-<div class="main"><div style="max-width:560px;margin:32px auto">
+<div class="main"><div style="width:100%;box-sizing:border-box">
 <h2>Pick a profile to begin</h2>
 <div class="card"><h3>New profile</h3>
 <input type="text" id="name" placeholder="Your name">
@@ -267,18 +282,51 @@ def picker_page() -> str:
 <div class="card" style="margin-top:12px"><h3>Profiles</h3>
 <div id="users"></div></div>
 <p>Seed demo: <a href="/api/seed">/api/seed</a> · Health: <a href="/api/health">/api/health</a></p></div></div></div>
+<div id="delOverlay" role="dialog" aria-modal="true" aria-labelledby="delTitle">
+<div class="modal-box" style="width:min(440px,94vw)">
+<div id="delTitleRow"><div id="delIcon">🗑</div>
+<div style="min-width:0"><h3 id="delTitle" style="margin:0">Delete profile?</h3>
+<div id="delName" class="muted" style="font-size:14px"></div></div></div>
+<p class="muted" style="margin:12px 0 0 0">This will permanently delete this profile and all its sessions/data. This can't be undone.</p>
+<div id="delFoot"><button class="btn" id="delCancel">Cancel</button><button class="btn" id="delConfirm">Delete</button></div>
+</div></div>
 <script>
+function esc(s) {{ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
+let pendingDelUser = null;
+function openDelModal(uid, label) {{
+  pendingDelUser = uid;
+  document.getElementById('delName').textContent = label || ('profile #' + uid);
+  document.getElementById('delOverlay').classList.add('open');
+  document.getElementById('delCancel').focus();
+}}
+function closeDelModal() {{
+  pendingDelUser = null;
+  document.getElementById('delOverlay').classList.remove('open');
+}}
 async function refresh() {{
   const r = await fetch('/api/users'); const u = await r.json();
   document.getElementById('users').innerHTML = u.map(x =>
-    `<div class="file-row"><span>${{x.name}} (#${{x.id}})</span><span><a href="/u/${{x.id}}">open</a> <button class="icon-btn" data-deluser="${{x.id}}" title="delete profile">x</button></span></div>`).join('') || '<p>No profiles yet.</p>';
+    `<div class="file-row"><span>${{esc(x.name)}} (#${{x.id}})</span><span style="display:flex;align-items:center;gap:8px;flex-shrink:0"><a class="btn sm primary" style="text-decoration:none;display:inline-block" href="/u/${{x.id}}">Open →</a> <button class="icon-btn" data-deluser="${{x.id}}" title="delete profile">x</button></span></div>`).join('') || '<p>No profiles yet.</p>';
   document.querySelectorAll('[data-deluser]').forEach(b => {{
-    b.onclick = async () => {{
-      if (!confirm('Delete this profile and all its sessions/data?')) return;
-      await fetch('/api/users/' + b.getAttribute('data-deluser'), {{method:'DELETE'}});
-      refresh();
+    b.onclick = () => {{
+      const row = b.closest('.file-row');
+      const uid = b.getAttribute('data-deluser');
+      const lblEl = row ? row.querySelector('span') : null;
+      openDelModal(uid, lblEl ? lblEl.textContent : uid);
     }};
   }});
+  const ov = document.getElementById('delOverlay');
+  if (ov && !ov._bound) {{
+    ov._bound = true;
+    ov.onclick = (e) => {{ if (e.target === ov) closeDelModal(); }};
+    document.getElementById('delCancel').onclick = closeDelModal;
+    document.getElementById('delConfirm').onclick = async () => {{
+      if (!pendingDelUser) return;
+      await fetch('/api/users/' + pendingDelUser, {{method:'DELETE'}});
+      closeDelModal(); refresh();
+    }};
+    document.onkeydown = (e) => {{ if (e.key === 'Escape' && ov.classList.contains('open')) closeDelModal(); }};
+  }}
 }}
 document.getElementById('go').onclick = async () => {{
   const name = document.getElementById('name').value.trim(); if (!name) return;
@@ -316,7 +364,7 @@ def user_page(user_id: int) -> str:
 <input type="text" id="fname" placeholder="Workspace name e.g. Biology Ch.5" maxlength="100">
 <button class="btn primary" id="news">New session</button>
 <div id="sessions"></div>
-<p><a href="/">← profiles</a></p></div></div>
+<p style="margin-top:12px"><a class="btn" href="/" style="text-decoration:none">← Back to profiles</a></p></div></div>
 <div id="delOverlay" role="dialog" aria-modal="true" aria-labelledby="delTitle">
 <div class="modal-box" style="width:min(440px,94vw)">
 <div id="delTitleRow"><div id="delIcon">🗑</div>
@@ -539,7 +587,7 @@ def workspace_page(user_id: int, session_id: str) -> str:
 left panel (margin-top auto pins it; style.css). Server renders real numbers
 for the current stage via _meter_for_stage; meter.js repaints on every paint. -->
 {_meter_for_stage(session_id, _stage)}
-<p><a href="/u/{user_id}">← sessions</a></p></div>
+<p style="margin-top:12px"><a class="btn" href="/u/{user_id}" style="text-decoration:none">← Back to sessions</a></p></div>
 <div class="main">{_stage_flow(user_id, session_id, _stage, _phase, _ws_display)}
 <div id="graph">Graph canvas — mains render here after Confirm (Phase 1 mains-only)</div>
 <div id="edgePanel" class="hidden"><div class="modal-head"><h4 id="edgeTitle">Type of edges</h4><button class="btn sm" id="edgeCancel">x</button></div><div id="edgeSub" class="muted"></div><div id="edgeOpts"></div>
@@ -597,6 +645,7 @@ load BEFORE the modules that call CogniMapMeter.html during init(). -->
 <script src="{_sv('history.js')}"></script>
 <script src="{_sv('stageflow.js')}"></script>
 <script src="{_sv('print.js')}"></script>
+<script src="{_sv('present.js')}"></script>
 <div id="l3modal"><div class="modal-box">
 <h3>Level 1 - 2 Complete!</h3>
 <p>Core meanings secured. Welcome to <b>Level 3 - Apply</b>: face real-world scenarios and identify which concepts defend your reasoning.</p>
@@ -651,14 +700,15 @@ load BEFORE the modules that call CogniMapMeter.html during init(). -->
 <label><input type="checkbox" id="ppChkMap" checked> Map image (list always prints)</label><br>
 <label><input type="checkbox" id="ppChkWords" checked> In-your-words (last passed)</label><br>
 <label><input type="checkbox" id="ppChkScn" checked> Scenarios + Used-in</label><br>
-<label><input type="checkbox" id="ppChkLinks" checked> Links (per-concept + full list)</label>
+<label><input type="checkbox" id="ppChkLinks" checked> Links (per-concept + full list)</label><br>
+<label><input type="checkbox" id="ppChkL5" checked> Stage 5 defenses (answers + feedback per link)</label>
 <div id="ppMsg" class="muted"></div>
 <div class="modal-foot" style="display:flex;gap:10px;justify-content:flex-end"><button class="btn" id="printCancel">Cancel</button><button class="btn primary" id="printGo">Print</button></div>
 </div></div>
 <div id="printPack" aria-hidden="true"></div>
 <!-- Problem 4: init runs AFTER all modal divs so trailing Continue/close bindings (l12guideContinue/toL3Btn/toL5Btn/probe/phase2/doneOk) exist at bind time. src tags stay above; only the init call moved to the end. -->
 <!-- m3 frozen post-Step 0 (no schema change): init order is steps12.init(user,session) vs l12/l3/l4/l5/phase2/history.init(session,user). Call sites match; do not unify. -->
-<script>CogniMapSteps12.init({user_id}, '{session_id}'); CogniMapL12.init('{session_id}', {user_id}); CogniMapL3.init('{session_id}', {user_id}); CogniMapL4.init('{session_id}', {user_id}); CogniMapL5.init('{session_id}', {user_id}); CogniMapPhase2.init('{session_id}', {user_id}); CogniMapHistory.init('{session_id}', {user_id}); CogniMapStageFlow.init('{session_id}', {user_id}); CogniMapPrint.init('{session_id}', {user_id});
+<script>CogniMapSteps12.init({user_id}, '{session_id}'); CogniMapL12.init('{session_id}', {user_id}); CogniMapL3.init('{session_id}', {user_id}); CogniMapL4.init('{session_id}', {user_id}); CogniMapL5.init('{session_id}', {user_id}); CogniMapPhase2.init('{session_id}', {user_id}); CogniMapHistory.init('{session_id}', {user_id}); CogniMapStageFlow.init('{session_id}', {user_id}); CogniMapPrint.init('{session_id}', {user_id}); CogniMapPresent.init('{session_id}', {user_id});
 (function() {{
   var SID='{session_id}', UID={user_id};
   function esc(s) {{ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
@@ -1087,8 +1137,8 @@ def api_extract(session_id: str, user_id: int | None = None):
     if not cur_files and not (s.get("file") or "").strip():
         raise HTTPException(400, "upload a file first (Select Files)")
     # Continuous Q7: merged single extract — filename-order concat of current-
-    # iteration files, clipped by the P1 8000-char window in build_p1_user.
-    # S1 disk-bytes preference preserved per file; label-only stays stub.
+    # iteration files, clipped per-link in build_p1_user (Groq 8k / DeepSeek 24k
+    # collapsed). S1 disk-bytes preference preserved per file; label-only stays stub.
     file_labels = [f.get("filename") for f in cur_files if (f.get("filename") or "").strip()]
     if not file_labels:
         file_labels = [(s.get("file") or "").strip()]
@@ -1098,6 +1148,7 @@ def api_extract(session_id: str, user_id: int | None = None):
     parsed_pages: list[int] = []
     parsed_mode = "stub"
     parsed_reason = ""
+    parsed_cached = False
     for _label in file_labels:
         _pdf_bytes: bytes | None = None
         try:
@@ -1119,11 +1170,13 @@ def api_extract(session_id: str, user_id: int | None = None):
         if _parsed.get("mode") == "live":
             parsed_mode = "live"
             parsed_reason = ""
+            if _parsed.get("cached"):
+                parsed_cached = True
         elif parsed_mode != "live" and _parsed.get("fallback_reason"):
             parsed_reason = str(_parsed.get("fallback_reason") or "")
     merged_md = "\n\n".join(md_parts)
     parsed = {"file": ", ".join(file_labels), "pages": parsed_pages, "mode": parsed_mode, "fallback_reason": parsed_reason,
-              "markdown": merged_md, "figures": all_figs}
+              "markdown": merged_md, "figures": all_figs, "cached": parsed_cached}
     status = llm.extract_concepts_with_status(merged_md, all_figs)
     concepts = status["concepts"]
     mode = status.get("mode") or "stub"
@@ -1133,7 +1186,8 @@ def api_extract(session_id: str, user_id: int | None = None):
     out: dict = {"concepts": concepts,
                  "parsed": {"file": parsed.get("file"), "pages": parsed.get("pages"),
                             "mode": parsed.get("mode", "stub"),
-                            "fallback_reason": parsed.get("fallback_reason", "")},
+                            "fallback_reason": parsed.get("fallback_reason", ""),
+                            "cached": parsed.get("cached", False)},
                  "mode": mode, "model": model}
     if mode == "stub":
         # Grill 2026-10-29: demo-forced wording drops the "connect keys"
@@ -1286,9 +1340,17 @@ def api_l3_generate(session_id: str, user_id: int | None = None):
         # Locks §3: pool = all visible-counted; scenario_concept_ids stays
         # server-side hidden (never sent to the client — omission feedback is
         # the only reveal). UI renders pool unchecked.
+        # Reopen keeps correct answers: locked_details carries the latest
+        # passed justification/feedback per locked concept so close (x) +
+        # reopen still shows the green answers, not just a placeholder.
+        try:
+            locked_details = store.scenario_passed_details(session_id, existing["id"])
+        except Exception:
+            locked_details = {}
         return {"id": existing["id"], "scenario_id": existing["id"],
                 "text": existing.get("text", ""),
-                "locked_passed": locked, "progress": st, "pool": st["counted"]}
+                "locked_passed": locked, "locked_details": locked_details,
+                "progress": st, "pool": st["counted"]}
     chunk = store.partition_chunks(st["uncovered"])[0]
     concepts = {c["id"]: c for c in store.list_concepts(session_id)}
     # S3 (G1): server-resolved chunk rows feed the live P3 lanes; the frozen
@@ -1341,7 +1403,7 @@ def api_l3_generate(session_id: str, user_id: int | None = None):
     except (ValueError, KeyError) as e:
         raise HTTPException(400, str(e))
     out = {"id": row["id"], "scenario_id": row["id"], "text": row.get("text", ""),
-           "locked_passed": [], "progress": store.l3_status(session_id),
+           "locked_passed": [], "locked_details": {}, "progress": store.l3_status(session_id),
            "pool": st["counted"],
            "mode": gen_status.get("mode") or "stub",
            "model": gen_status.get("model") or "stub"}
@@ -1596,6 +1658,116 @@ def api_l5_probe(session_id: str, payload: L5ProbeIn, user_id: int | None = None
 
 class Phase2ConfirmIn(BaseModel):
     subs: list[dict] = []
+
+
+class PresentJumpIn(BaseModel):
+    stage: str = ""
+
+
+_PRESENT_USER = "Presentation"
+_PRESENT_JUMP_STAGES = ("steps1-2", "L1-2", "L3", "L4", "L5", "Phase2", "done")
+
+
+def _require_presentation(session_id: str, user_id: int | None) -> dict:
+    """Presentation-only gate: owned session + profile name == 'Presentation'.
+
+    Real flow untouched — every other profile 404s here, never reaching
+    the stage-bypass below.
+    """
+    s = _owned(session_id, user_id)
+    try:
+        uid = int(s.get("user_id"))
+    except (TypeError, ValueError):
+        raise HTTPException(404, "no such session")
+    names = {u.get("id"): u.get("name") for u in store.list_users()}
+    if names.get(uid) != _PRESENT_USER:
+        raise HTTPException(404, "no such session")
+    return s
+
+
+@app.post("/api/sessions/{session_id}/present/jump")
+def api_present_jump(session_id: str, payload: PresentJumpIn, user_id: int | None = None):
+    """Presentation-only stage jump (no lock checks, judges may ask any stage).
+
+    Sets sessions.stage directly; L5 entry dims + fixes N via l5_enter,
+    leaving L5 restores bright=1. Reload the page after (frontend does).
+    """
+    _require_presentation(session_id, user_id)
+    target = (payload.stage or "").strip()
+    if target not in _PRESENT_JUMP_STAGES:
+        raise HTTPException(400, "bad stage")
+    cur = (store.get_session(session_id) or {}).get("stage") or ""
+    if target == "L5":
+        store.set_stage(session_id, "L5")
+        try:
+            n = store.l5_enter(session_id)
+        except Exception:
+            n = None
+        return {"stage": "L5", "l5_n": n}
+    if cur == "L5":
+        try:
+            con = store.connect()
+            con.execute("UPDATE links SET bright = 1 WHERE session_id = ?", (session_id,))
+            con.commit()
+            con.close()
+        except Exception:
+            pass
+    store.set_stage(session_id, target)
+    return {"stage": target}
+
+
+@app.post("/api/sessions/{session_id}/present/reset")
+def api_present_reset(session_id: str, user_id: int | None = None):
+    """Presentation-only reset of Live Demo to its default snapshot.
+
+    Restores open at steps1-2 (empty Materials look via node gate), DB keeps
+    L1-2 2/3 passed (m_perf, m_eda), m_sup open, single pre-link
+    m_eda -leads to-> m_perf hidden until L4, no scenarios.
+    Finished Session is view-only (just re-pins stage done).
+    """
+    s = _require_presentation(session_id, user_id)
+    label = (s.get("name") or "").strip()
+    if label == "Finished Session":
+        store.set_stage(session_id, "done")
+        return {"stage": "done", "reset": True}
+    if label != "Live Demo":
+        raise HTTPException(400, "reset only for Live Demo / Finished Session")
+    uid = int(s["user_id"])
+    store.set_stage(session_id, "steps1-2")
+    try:
+        con = store.connect()
+        con.execute("DELETE FROM scenarios WHERE session_id = ?", (session_id,))
+        con.execute("DELETE FROM trail WHERE session_id = ? AND stage IN ('L3','L5')", (session_id,))
+        # Confirm writes concepts (INSERT OR REPLACE) — a test Confirm with
+        # live output adds junk rows (c1-... etc) that would corrupt l12
+        # total 3->N and L3 pool. Reset prunes back to the frozen 3 mains.
+        con.execute("DELETE FROM concepts WHERE session_id = ? AND id NOT IN ('m_eda','m_perf','m_sup')", (session_id,))
+        con.execute("DELETE FROM trail WHERE session_id = ? AND concept_id IS NOT NULL AND concept_id NOT IN ('m_eda','m_perf','m_sup')", (session_id,))
+        con.execute("DELETE FROM links WHERE session_id = ? AND NOT (a_id = 'm_eda' AND b_id = 'm_perf')", (session_id,))
+        con.execute("DELETE FROM trail WHERE session_id = ? AND concept_id = 'm_sup' AND stage = 'L1-2'", (session_id,))
+        con.execute("UPDATE links SET bright = 1 WHERE session_id = ?", (session_id,))
+        con.execute("UPDATE sessions SET phase = 'phase1', l5_n = NULL, l5_phase = '' WHERE id = ?", (session_id,))
+        con.commit()
+        con.close()
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    if not [L for L in store.list_links(session_id) if L.get("a_id") == "m_eda" and L.get("b_id") == "m_perf"]:
+        store.set_stage(session_id, "L4")
+        try:
+            store.create_link(session_id, "m_eda", "m_perf", "leads to", user_id=uid, is_preset=True)
+        except (ValueError, KeyError):
+            pass
+        store.set_stage(session_id, "steps1-2")
+    st = store.l12_status(session_id)
+    if "m_perf" not in st.get("completed_ids", []):
+        store.record_l12_attempt(session_id, uid, "m_perf",
+            "We hold out part of the data, train on the rest, then check predictions against the known answers to score accuracy.",
+            True, "Accurate", "Own words", "Nice work.", "")
+    if "m_eda" not in st.get("completed_ids", []):
+        store.record_l12_attempt(session_id, uid, "m_eda",
+            "Before modeling I sum up the columns and draw plots to see spreads, odd values and patterns that shape the problem.",
+            True, "Accurate", "Own words", "Good paraphrase.", "")
+    return {"stage": "steps1-2", "reset": True, "status": store.l12_status(session_id)}
 
 
 @app.get("/api/sessions/{session_id}/phase2/status")

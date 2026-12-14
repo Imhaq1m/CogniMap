@@ -19,11 +19,10 @@ grounding). Real model implementations MUST repeat the ownership check
 first (see Steps_Locks §8).
 
 S1 live (additive): extract_concepts tries the mixed LLM chain behind env
-flags (S2h, grill G-Route: links routed BY MODEL ID — qwen/* -> free Groq,
-deepseek-* -> paid DeepSeek with thinking disabled; free-first default
-qwen/qwen3.8-27b -> deepseek-flash; the archived Gemini and LM Studio paths
-were removed entirely in S2f and unroutable links raise, falling through to
-the next link or the labelled stub). Keyless stays stub.
+flags (S2i: links routed BY MODEL ID — muse-spark-* -> OpenCode Go primary,
+deepseek-* -> paid DeepSeek backup with thinking disabled; Groq removed
+entirely in S2i and unroutable links raise, falling through to the next link
+or the labelled stub). Keyless stays stub.
 List return shape frozen; mode/model/fallback_reason travel out-of-band via
 extract_concepts_with_status (routes use it for labelling, never 502).
 S2 live (additive): evaluate_paraphrase uses the same chain with a balanced
@@ -50,6 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 
 from . import config, store
 from .prompts import (
@@ -72,6 +72,72 @@ log = logging.getLogger("cognimap.llm")
 
 SEED_PATH = os.path.join(os.path.dirname(__file__), "seed.json")
 
+# P1 input windows (chars of collapsed markdown, not raw).
+# OpenCode Go Muse Spark has 1M ctx, so the primary link takes up to 100k
+# chars; DeepSeek backup stays at 24k (pay-as-you-go).
+P1_OPENCODE_WINDOW = 100000
+P1_DEEPSEEK_WINDOW = 24000
+P1_TABLE_CAP = 1500
+P1_TABLE_KEEP_ROWS = 3
+
+
+def _collapse_tables_for_prompt(markdown: str) -> str:
+    """Collapse oversized HTML tables for the P1 prompt copy only.
+
+    LlamaParse serializes dense figures (e.g. scatter-matrix histograms) as
+    hundreds of <tr> bin-count rows — page 11 of the supervised-learning deck
+    is ~21.9k chars alone. That junk fills the head-only window and blinds
+    later pages. Tables over P1_TABLE_CAP keep the header + first
+    P1_TABLE_KEEP_ROWS rows plus an omission note; everything else passes
+    through untouched. Raw markdown on disk is never modified.
+    """
+    src = markdown or ""
+    if "<table" not in src.lower():
+        return src
+
+    def _collapse_one(m: re.Match) -> str:
+        full = m.group(0)
+        if len(full) <= P1_TABLE_CAP:
+            return full
+        rows = re.findall(r"<tr.*?</tr>", full, flags=re.DOTALL | re.IGNORECASE)
+        n_rows = max(len(rows), full.lower().count("<tr"))
+        if rows:
+            kept = "".join(rows[:P1_TABLE_KEEP_ROWS])
+            try:
+                prefix = full[:full.lower().find(rows[0].lower()[:20])]
+            except Exception:
+                prefix = "<table>"
+            collapsed = (
+                f"{prefix}{kept}\n"
+                f"[table collapsed for prompt: {n_rows} rows / "
+                f"{len(full)} chars -> kept {len(kept)} chars; "
+                f"full markdown retained on disk]</table>"
+            )
+            return collapsed
+        return (
+            f"{full[:500]}\n[table collapsed for prompt: "
+            f"{len(full)} chars -> 500 chars; full markdown retained on disk]"
+            f"</table>"
+        )
+
+    try:
+        return re.sub(
+            r"<table.*?</table>", _collapse_one, src,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+    except Exception:
+        return src
+
+
+def _p1_window_for_model(model: str) -> int:
+    """Per-link P1 window: OpenCode links get 100k, DeepSeek links get 24k."""
+    try:
+        if config.model_provider(model) == "deepseek":
+            return P1_DEEPSEEK_WINDOW
+    except Exception:
+        pass
+    return P1_OPENCODE_WINDOW
+
 
 def load_seed_concepts() -> list[dict]:
     with open(SEED_PATH, encoding="utf-8") as f:
@@ -81,12 +147,19 @@ def load_seed_concepts() -> list[dict]:
     return data if isinstance(data, list) else []
 
 
-def build_p1_user(markdown: str, figures: list[dict] | None) -> str:
+def build_p1_user(
+    markdown: str, figures: list[dict] | None, max_chars: int = P1_OPENCODE_WINDOW
+) -> str:
     figs = figures or []
-    # S3 G5 trim (parked decision -> implemented): 12000 -> 8000 chars. An
-    # extract drops to ~2.8-3k total tokens inside the Groq tpm window,
-    # buying burst headroom now that P3/P4 share the chain; provider-agnostic.
-    md = (markdown or "")[:8000]
+    # Large-doc update: tables collapse BEFORE truncation, and OpenCode links
+    # pass up to 100k chars (1M ctx); DeepSeek backup links pass 24k.
+    # Default is the OpenCode window so existing callers pin the primary.
+    collapsed = _collapse_tables_for_prompt(markdown or "")
+    try:
+        window = int(max_chars or P1_OPENCODE_WINDOW)
+    except Exception:
+        window = P1_OPENCODE_WINDOW
+    md = collapsed[:window]
     try:
         figs_json = json.dumps(
             [
@@ -521,28 +594,27 @@ def _strip_code_fences(text: str) -> str:
     return t
 
 
-# Groq free-tier pacing (tracker [S2b->S2e]): the per-key windows are rpm 30
-# / rpd 1000 / tpm 8000 prompt+completion / tpd 200000 for qwen3.8-27b, and
-# the measured 429 strings quoted OTPM 1000 with each request's max_tokens
-# reserving against it. Under either reading the completion cap stays well
-# below the per-minute budget, so the next demo click (extract -> verify
-# inside a minute) is never blocked by our own cap.
-GROQ_MAX_TOKENS = 200            # P2: short JSON (feedback + one nudge)
-GROQ_MAX_TOKENS_EXTRACT = 850    # P1: list (well under any per-minute window)
-# DeepSeek is pay-as-you-go (no free-tier token windows), but the same
-# conservative caps keep P2/P1 outputs short and comparable for the
-# latency benchmark (S2g) — generation cost does not dominate the demo.
+# S2i caps: Go primary needs headroom above DeepSeek parity because Muse
+# Spark at user-pinned xhigh reasons heavily (trivial P1: 3513 reasoning +
+# 391 content; real P2: 654 reasoning; content shares max_tokens).
+# DeepSeek thinks disabled (0 reasoning). P1 12000 covers a full-deck list;
+# P2-P5 2000-6000 keep real verify/grade calls at finish_reason=stop.
+# Costs stay tiny ($0.20/M out).
+OPENCODE_MAX_TOKENS = 2000           # P2: reasoning + short JSON
+OPENCODE_MAX_TOKENS_EXTRACT = 12000  # P1: list headroom at xhigh
 DEEPSEEK_MAX_TOKENS = 200            # P2
-DEEPSEEK_MAX_TOKENS_EXTRACT = 850    # P1
-# S3 (caps grill): two new call shapes join the chain — P3 verbalizes one
-# short scenario OBJECT (~90-130 output tokens; 350 keeps ~2.5x headroom) and
-# P4 grades ONE merged object with <=3 entries after the tier-1/empty/
-# locked pre-filters (feedback ~140 chars each; 450 is comfortable). Same
-# value on both providers (S2h identical pacing).
-GROQ_MAX_TOKENS_SCENARIO = 350   # P3
-GROQ_MAX_TOKENS_EVAL = 450       # P4
-GROQ_MAX_TOKENS_PROBE = 400      # P5 (S5-G4: two verdicts + two short
-                                 # feedbacks + two hints in one JSON object)
+DEEPSEEK_MAX_TOKENS_EXTRACT = 2000    # P1 full-deck headroom
+OPENCODE_MAX_TOKENS_SCENARIO = 4000  # P3
+OPENCODE_MAX_TOKENS_EVAL = 6000      # P4
+OPENCODE_MAX_TOKENS_PROBE = 6000     # P5 (S5-G4: two verdicts + two short
+                                     # feedbacks + two hints in one JSON object)
+# S3 (caps grill): P3 verbalizes one short scenario OBJECT (~90-130 output
+# tokens) and P4 grades ONE merged object with <=3 entries. The
+# provider-agnostic _max_tokens map below keeps DeepSeek-parity values.
+DEEPSEEK_MAX_TOKENS_SCENARIO = 350   # P3
+DEEPSEEK_MAX_TOKENS_EVAL = 450       # P4
+DEEPSEEK_MAX_TOKENS_PROBE = 400      # P5 (S5-G4: two verdicts + two short
+                                     # feedbacks + two hints in one JSON object)
 # S2g+ probe (2026-10-23): deepseek-flash thinks by default and the effort
 # knob (low|high|max) does NOT turn that off (effort=low still burned ~209
 # reasoning tokens; reasoning counts inside max_tokens -> empty content and
@@ -553,33 +625,66 @@ GROQ_MAX_TOKENS_PROBE = 400      # P5 (S5-G4: two verdicts + two short
 # model with thinking already off server-side.
 DEEPSEEK_THINKING_OFF = {"thinking": {"type": "disabled"}}
 
+# S2i reasoning (probed live 2026-11-26): Muse Spark reasons even at the
+# lowest setting (~117 reasoning tokens on a trivial probe vs 198 at
+# default, 264 at xhigh; content shares max_tokens, overflow -> null content
+# + finish_reason=length -> empty-response fallthrough). Chat-completions
+# translation accepts the flat reasoning_effort knob; the nested Responses
+# {"reasoning": {"effort"}} shape 400s through Console translation.
+# User pinned xhigh (2026-11-26): caps below carry ~2x headroom over minimal
+# so real verify/grade calls still finish with finish_reason=stop.
+OPENCODE_REASONING_EFFORT = {"reasoning_effort": "xhigh"}
+
 _MAX_TOKENS_BY_SHAPE = {
-    "p1": GROQ_MAX_TOKENS_EXTRACT,
-    "p2": GROQ_MAX_TOKENS,
-    "p3": GROQ_MAX_TOKENS_SCENARIO,
-    "p4": GROQ_MAX_TOKENS_EVAL,
-    "p5": GROQ_MAX_TOKENS_PROBE,
+    "p1": DEEPSEEK_MAX_TOKENS_EXTRACT,
+    "p2": DEEPSEEK_MAX_TOKENS,
+    "p3": DEEPSEEK_MAX_TOKENS_SCENARIO,
+    "p4": DEEPSEEK_MAX_TOKENS_EVAL,
+    "p5": DEEPSEEK_MAX_TOKENS_PROBE,
+}
+
+_OPENCODE_TOKENS_BY_SHAPE = {
+    "p1": OPENCODE_MAX_TOKENS_EXTRACT,
+    "p2": OPENCODE_MAX_TOKENS,
+    "p3": OPENCODE_MAX_TOKENS_SCENARIO,
+    "p4": OPENCODE_MAX_TOKENS_EVAL,
+    "p5": OPENCODE_MAX_TOKENS_PROBE,
 }
 
 
 def _max_tokens(extract: bool = False, shape: str | None = None) -> int:
-    """Output cap by call shape (S2h: identical pacing on both providers).
+    """Output cap by call shape (provider-agnostic DeepSeek-parity values).
 
-    `shape` ("p1".."p5") wins when given — the S3/S5 slices use it. The
-    legacy boolean keeps the S2 behaviour for existing callers/tests.
+    `shape` ("p1".."p5") wins when given. The legacy boolean keeps the S2
+    behaviour for existing callers/tests. Per-link overrides live in
+    _max_tokens_for_model (Go primary needs ~2x for reasoning headroom).
     """
     if shape:
-        return _MAX_TOKENS_BY_SHAPE.get(shape, GROQ_MAX_TOKENS)
+        return _MAX_TOKENS_BY_SHAPE.get(shape, DEEPSEEK_MAX_TOKENS)
     return _MAX_TOKENS_BY_SHAPE["p1"] if extract else _MAX_TOKENS_BY_SHAPE["p2"]
+
+
+def _max_tokens_for_model(shape: str, model: str) -> int:
+    """Per-link output cap: Go primary gets reasoning headroom (~2x).
+
+    DeepSeek links keep the shared _max_tokens pacing (thinking disabled).
+    """
+    try:
+        if config.model_provider(model) == "opencode":
+            return _OPENCODE_TOKENS_BY_SHAPE.get(shape, OPENCODE_MAX_TOKENS)
+    except Exception:
+        pass
+    return _max_tokens(shape=shape)
 
 
 def _openai_compatible_generate(
     model: str, system: str, user: str, api_key: str, base_url: str,
     timeout_s: int, json_mode: bool = True, max_tokens: int | None = None,
-    default_max_tokens: int = GROQ_MAX_TOKENS,
+    default_max_tokens: int = OPENCODE_MAX_TOKENS,
     extra_body: dict | None = None,
+    extra_headers: dict | None = None,
 ) -> str:
-    """One OpenAI-compatible chat-completions call (the Groq transport).
+    """One OpenAI-compatible chat-completions call (shared transport).
 
     Raw httpx (already a dependency): explicit timeout, no hidden retries.
     Only the JSON `content` is read (any reasoning fields are ignored). Raises
@@ -588,15 +693,12 @@ def _openai_compatible_generate(
 
     json_mode requests JSON-object mode (default; P2 object output) via
     response_format {"type": "json_object"}. P1 always passes json_mode=False:
-    object mode nudged a previous provider (S2b GLM) to wrap a top-level
-    list, which fails the strict extract validator. P2 feedback is a short
-    JSON object, so json_mode stays on for it.
+    object mode nudged a previous provider to wrap a top-level list, which
+    fails the strict extract validator.
 
-    max_tokens falls back to default_max_tokens (the P2 cap).
-
-    extra_body (S2g+): provider-specific payload fields merged last (e.g.
-    DeepSeek's thinking toggle). None (Groq) keeps the S2f-era body
-    byte-for-byte unchanged.
+    extra_body: provider-specific payload fields merged last (e.g.
+    DeepSeek's thinking toggle). extra_headers: provider-specific headers
+    merged last (e.g. OpenCode Go's x-opencode-session + User-Agent).
     """
     import httpx  # type: ignore
 
@@ -618,6 +720,8 @@ def _openai_compatible_generate(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    if extra_headers:
+        headers.update(extra_headers)
     with httpx.Client(timeout=float(timeout_s)) as client:
         resp = client.post(url, json=payload, headers=headers)
     if resp.status_code >= 400:
@@ -631,13 +735,25 @@ def _openai_compatible_generate(
     return text
 
 
-def _groq_generate(model: str, system: str, user: str, api_key: str, timeout_s: int,
-                   json_mode: bool = True, max_tokens: int | None = None) -> str:
-    """One Groq call (S2e default; free tier, LPU-fast)."""
+def _opencode_generate(model: str, system: str, user: str, api_key: str, timeout_s: int,
+                       json_mode: bool = True, max_tokens: int | None = None) -> str:
+    """One OpenCode Go call (S2i primary; Muse Spark 1.3 Contributor).
+
+    Same shared transport as DeepSeek. Go requires a stable
+    x-opencode-session header (routing + prompt caching) and a real
+    User-Agent (generic SDK names are treated as abuse). Native API is
+    openai-responses but Console translates every text model, so
+    chat/completions carries the same JSON content.
+    """
     return _openai_compatible_generate(
-        model, system, user, api_key, config.get_groq_base_url(),
+        model, system, user, api_key, config.get_opencode_base_url(),
         timeout_s, json_mode=json_mode, max_tokens=max_tokens,
-        default_max_tokens=GROQ_MAX_TOKENS,
+        default_max_tokens=OPENCODE_MAX_TOKENS,
+        extra_body=OPENCODE_REASONING_EFFORT,
+        extra_headers={
+            "x-opencode-session": config.get_opencode_session_id(),
+            "User-Agent": "cognimap-live/1.0",
+        },
     )
 
 
@@ -674,18 +790,17 @@ def _deepseek_generate(model: str, system: str, user: str, api_key: str,
 
 def _llm_generate(model: str, system: str, user: str, api_key: str, timeout_s: int,
                   json_mode: bool = True, max_tokens: int | None = None) -> str:
-    """Router for every live chain link (S2h mixed chain; grill G-Route).
+    """Router for every live chain link (S2i Go-primary chain).
 
-    Links are routed BY MODEL ID, not by a global provider switch:
-    qwen/* -> _groq_generate (free tier, LPU-fast; G3 first link),
-    deepseek-* -> _deepseek_generate (paid failover, thinking off; G3 last
-    link). Unroutable ids raise -> the chain advances to the next link and,
-    after all fail, the labelled stub answers (never 502).
+    Links are routed BY MODEL ID: muse-spark-* -> _opencode_generate
+    (subscription primary, 1M ctx), deepseek-* -> _deepseek_generate (paid
+    backup, thinking off). Unroutable ids raise -> the chain advances to the
+    next link and, after all fail, the labelled stub answers (never 502).
     """
     provider = config.model_provider(model)
-    if provider == "groq":
-        return _groq_generate(model, system, user, api_key, timeout_s,
-                              json_mode=json_mode, max_tokens=max_tokens)
+    if provider == "opencode":
+        return _opencode_generate(model, system, user, api_key, timeout_s,
+                                  json_mode=json_mode, max_tokens=max_tokens)
     if provider == "deepseek":
         return _deepseek_generate(model, system, user, api_key, timeout_s,
                                   json_mode=json_mode, max_tokens=max_tokens)
@@ -695,10 +810,10 @@ def _llm_generate(model: str, system: str, user: str, api_key: str, timeout_s: i
 def extract_concepts_with_status(
     markdown: str, figures: list[dict] | None = None
 ) -> dict:
-    """S1 live chain + labelled fallback (additive, never raises).
+    """S2i live chain + labelled fallback (additive, never raises).
 
     Returns {concepts, mode: live|stub, model, fallback_reason}.
-    Chain: mixed LLM_MODELS (S2h; free-first by default: qwen -> flash) routed
+    Chain: mixed LLM_MODELS (S2i Go primary -> DeepSeek backup) routed
     BY MODEL ID, one attempt per link -> stub.
     On 429/5xx/bad-JSON/validation fail, advance to next link; after all
     fail, seed-grounded stub. Never 502 in demo. Logs fallback_reason
@@ -711,7 +826,13 @@ def extract_concepts_with_status(
         log.info("extract: mode=stub reason=%s", reason)
         return {"concepts": concepts, "mode": "stub", "model": "stub", "fallback_reason": reason}
     models = config.get_llm_models()
-    user_prompt = build_p1_user(markdown, figs)
+    # Large-doc routing: collapse once to measure the real prompt size. The
+    # Go primary takes up to 100k chars, so it is never skipped; DeepSeek
+    # backup links (24k window) are skipped when the doc exceeds them.
+    try:
+        collapsed_len = len(_collapse_tables_for_prompt(markdown or ""))
+    except Exception:
+        collapsed_len = len(markdown or "")
     last_reason = ""
     skipped: list[str] = []
     for model in models:
@@ -720,12 +841,21 @@ def extract_concepts_with_status(
             skipped.append(model)
             log.info("extract: %s: skipped (provider key absent)", model)
             continue
+        if (config.model_provider(model) == "deepseek"
+                and collapsed_len > P1_DEEPSEEK_WINDOW):
+            skipped.append(f"{model} (doc {collapsed_len} chars > DeepSeek window)")
+            log.info(
+                "extract: %s: skipped (large doc %d chars, stays on Go primary)",
+                model, collapsed_len,
+            )
+            continue
+        user_prompt = build_p1_user(markdown, figs, max_chars=_p1_window_for_model(model))
         try:
             log.info("extract: trying live model=%s", model)
             raw = _llm_generate(
                 model, P1_SYSTEM, user_prompt, api_key, config.LLM_TIMEOUT_S,
                 json_mode=False,  # P1 wants a top-level list, not object mode
-                max_tokens=_max_tokens(shape="p1"),  # shape-paced caps
+                max_tokens=_max_tokens_for_model("p1", model),
             )
             cleaned = _strip_code_fences(raw)
             try:
@@ -929,8 +1059,8 @@ def evaluate_paraphrase_with_status(
     Grounding (§8): resolves the concept row server-side by owned
     (session_id, concept_id); only the student paraphrase is client text.
     Blue user_added rows never call the LLM (plausibility-only bypass).
-    Chain: mixed LLM_MODELS routed BY MODEL ID (S2h; free-first by default:
-    qwen -> flash) -> stub on 429/5xx/bad-JSON/validation failure.
+    Chain: mixed LLM_MODELS routed BY MODEL ID (S2i Go primary ->
+    DeepSeek backup) -> stub on 429/5xx/bad-JSON/validation failure.
     A valid live JSON verdict (even passed=false) is returned as live, never
     silently replaced by the lenient stub.
     """
@@ -1049,7 +1179,7 @@ def generate_scenario_with_status(
     live model may only verbalize text for it — validate_scenario_text_shape
     demands an id echo that equals the chunk, else the chain advances and
     the labelled stub answers (never 502). Chain: mixed LLM_MODELS routed BY
-    MODEL ID (S2h free-first: qwen -> deepseek-flash), one attempt per link;
+    MODEL ID (S2i Go primary -> DeepSeek backup), one attempt per link;
     unkeyed links are skipped and noted in fallback_reason without burning
     an attempt. Keys never logged.
     """
@@ -1076,7 +1206,7 @@ def generate_scenario_with_status(
             raw = _llm_generate(
                 model, P3_SYSTEM, user_prompt, api_key, config.LLM_TIMEOUT_S,
                 json_mode=True,  # object output (P3 is an object, not a list)
-                max_tokens=_max_tokens(shape="p3"),
+                max_tokens=_max_tokens_for_model("p3", model),
             )
             data = json.loads(_strip_code_fences(raw))
             text = validate_scenario_text_shape(data, pick)
@@ -1315,7 +1445,7 @@ def evaluate_scenario_with_status(
                      model, sorted(lane_ids))
             raw = _llm_generate(
                 model, P4_SYSTEM, user_prompt, api_key, config.LLM_TIMEOUT_S,
-                json_mode=True, max_tokens=_max_tokens(shape="p4"),
+                json_mode=True, max_tokens=_max_tokens_for_model("p4", model),
             )
             data = json.loads(_strip_code_fences(raw))
             lane_results = validate_eval_results_shape(data, lane_ids, grounds)
@@ -1623,7 +1753,7 @@ def probe_link_with_status(
     fallback_reason}. Keyless -> frozen stub engine; a valid live fail
     stays live (never silently swapped); brighten math stays store's
     probe_submit (both-green only) — untouched. Chain: mixed LLM_MODELS
-    routed BY MODEL ID (S2h free-first), one attempt per link, unkeyed
+    routed BY MODEL ID (S2i Go primary), one attempt per link, unkeyed
     links skipped and noted in fallback_reason without burning an attempt.
     Keys never logged.
     """
@@ -1680,7 +1810,7 @@ def probe_link_with_status(
                      model, edge.get("id"), lanes)
             raw = _llm_generate(
                 model, P5_SYSTEM, user_prompt, api_key, config.LLM_TIMEOUT_S,
-                json_mode=True, max_tokens=_max_tokens(shape="p5"),
+                json_mode=True, max_tokens=_max_tokens_for_model("p5", model),
             )
             data = json.loads(_strip_code_fences(raw))
             graded_eval = validate_probe_eval_shape(data, lanes, grounds)

@@ -1259,6 +1259,41 @@ def scenario_passed_ids(session_id: str, scenario_id: str) -> list[str]:
     return sorted(out)
 
 
+def scenario_passed_details(session_id: str, scenario_id: str) -> dict:
+    """Latest passed justification/feedback per concept for a scenario.
+
+    Reopen support: generate re-serves the active scenario with only
+    locked_passed ids, which loses the user's correct answers on close +
+    reopen. This returns {cid: {justification, feedback, hint}} from the
+    latest passed L3 trail row per concept (omitted rows never pass).
+    """
+    con = connect()
+    rows = con.execute(
+        "SELECT concept_id, payload FROM trail"
+        " WHERE session_id = ? AND stage = 'L3' AND scenario_id = ?"
+        " ORDER BY id DESC",
+        (session_id, scenario_id),
+    ).fetchall()
+    con.close()
+    out: dict = {}
+    for r in rows:
+        cid = r["concept_id"]
+        if not cid or cid in out:
+            continue
+        try:
+            p = json.loads(r["payload"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not p.get("passed") or p.get("omitted"):
+            continue
+        out[cid] = {
+            "justification": str(p.get("justification") or ""),
+            "feedback": str(p.get("feedback") or ""),
+            "hint": str(p.get("hint") or ""),
+        }
+    return out
+
+
 def seed_concepts(
     session_id: str,
     user_id_or_concepts: int | list[dict],

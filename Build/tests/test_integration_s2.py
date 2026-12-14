@@ -59,8 +59,8 @@ def blue_row(cid="b1"):
 
 def force_live(monkeypatch):
     # S2h: free-first mixed chain — first (Groq) link serves mocked-live calls.
-    monkeypatch.setenv("GROQ_API_KEY", "dummy-key-not-logged")
-    monkeypatch.delenv("GROQ_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENCODE_API_KEY", "dummy-key-not-logged")
+    monkeypatch.delenv("OPENCODE_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_MODELS", raising=False)  # default mixed chain
 
 
@@ -133,7 +133,7 @@ def test_grounded_prompt_uses_resolved_fields(monkeypatch):
     st = llm.evaluate_paraphrase_with_status(
         sid, "m1", "MY-STUDENT-WORDS", user_id=u["id"]
     )
-    assert st["mode"] == "live" and st["model"] == "qwen/qwen3.8-27b"
+    assert st["mode"] == "live" and st["model"] == "muse-spark-1.3-contributor"
     assert st["evaluation"]["passed"] is True
     assert seen["system"] == llm.P2_SYSTEM
     assert "STORED-EXPLANATION" in seen["user"]
@@ -341,7 +341,7 @@ def test_l12_js_shows_stub_warning_additively():
 
 
 def test_seed_100_keyless_triggers_l3(monkeypatch):
-    for k in ("LLAMA_CLOUD_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY"):
+    for k in ("LLAMA_CLOUD_API_KEY", "OPENCODE_API_KEY", "DEEPSEEK_API_KEY"):
         monkeypatch.delenv(k, raising=False)
     u = mk_user("seedU")
     s = mk_session(u["id"])
@@ -402,7 +402,7 @@ def test_live_style_seed_100_mocked_triggers_l3(monkeypatch):
         if c.get("source") == "user_added":
             assert v["mode"] == "bypass"
         else:
-            assert v["mode"] == "live" and v["model"] == "qwen/qwen3.8-27b"
+            assert v["mode"] == "live" and v["model"] == "muse-spark-1.3-contributor"
     last = out[-1]
     assert last["l3_ready"] is True
     assert last["progress"]["pct"] == 100

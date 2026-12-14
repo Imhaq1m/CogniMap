@@ -345,7 +345,8 @@ html[data-theme="light"]{
 input[type=text]{width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--ink);font-size:var(--fs-body);box-sizing:border-box;transition:border-color var(--dur-fast) var(--ease-soft),box-shadow var(--dur-fast) var(--ease-soft)}
 select{font-size:var(--fs-body);transition:border-color var(--dur-fast) var(--ease-soft),box-shadow var(--dur-fast) var(--ease-soft)}
 input[type=text]:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:var(--ring)}
-.file-row{display:flex;justify-content:space-between;align-items:center;background:var(--row);border-radius:6px;padding:6px var(--sp-2);margin:6px 0;font-size:var(--fs-body)}
+.file-row{display:flex;justify-content:space-between;align-items:center;background:var(--row);border:1px solid var(--line-soft);border-radius:6px;padding:6px var(--sp-2);margin:6px 0;font-size:var(--fs-body)}
+html[data-theme="light"] .file-row{border-color:var(--line-strong);border-width:1.5px}
 /* Step 1 slice: Extracted Concepts modal tree */
 .modal-wide{min-width:min(720px,94vw);max-width:800px;max-height:86vh;overflow:auto}
 .modal-head{display:flex;justify-content:space-between;align-items:center}
@@ -398,7 +399,7 @@ input[type=text]:focus,textarea:focus,select:focus{outline:none;border-color:var
 .layout.workspace .graph-nodes{flex:1;overflow:auto}
 #graphSvg .gedge line{stroke:var(--edge-default);stroke-width:2;transition:stroke var(--dur-base) var(--ease-soft)}
 #graphSvg .gedge{cursor:pointer;transition:opacity var(--dur-base) var(--ease-soft)}
-#graphSvg .edge-label{fill:var(--edge-label-ink);font-size:var(--fs-node);font-weight:700;text-anchor:middle;paint-order:stroke;stroke:#111;stroke-width:3px}
+#graphSvg .edge-label{fill:var(--edge-label-ink);font-size:var(--fs-node);font-weight:700;text-anchor:middle;stroke:none}
 /* UI_ISSUES.txt Problem 1: every link type has its own color (line + label).
    data-etype is the lowercased edge_type set in l4.js paintGraph. Colours
    are theme tokens now — dark = brightened canvas tones, light = original
@@ -675,30 +676,42 @@ textarea{width:100%;box-sizing:border-box;background:var(--field);color:var(--in
   #l5modal,#probemodal,#phase2modal,#donemodal,#l12guide,#addHeadingModal,#printmodal,
   #debugCard,.graph-controls,.theme-toggle,.topflow,#graph,.graph-canvas,.graph-empty{display:none !important}
   #printPack{display:block !important;color:#000;background:#fff;font-size:11pt;line-height:1.4;
-    padding-top:10mm;padding-bottom:10mm}
+    orphans:3;widows:3}
   #printPack:empty{display:none !important}
-  #printPack .pp-runhead{display:block;position:fixed;top:0;left:0;right:0;font-size:8pt;color:#000;
-    border-bottom:1px solid #000;padding:2mm 0;background:#fff;margin:0}
-  #printPack .pp-runfoot{display:block;position:fixed;bottom:0;left:0;right:0;font-size:8pt;color:#000;
-    border-top:1px solid #000;padding:2mm 0;background:#fff;margin:0}
-  #printPack h1{font-size:18pt;margin:2mm 0}
-  #printPack .pp-h2{font-size:13pt;margin:5mm 0 2mm;border-bottom:1px solid #000;padding-bottom:1mm;break-after:avoid}
+  /* Static doc header/footer only — never fixed-positioned. Fixed runheads
+     paint over the first/last body lines of every page and the fixed foot
+     collides with the static end footer into a garbled blank last page.
+     One static header on page one + one static footer at the end cannot
+     overlap body text. */
+  #printPack .pp-runhead{display:block;font-size:8pt;color:#000;
+    border-bottom:1px solid #000;padding:0 0 2mm;margin:0 0 4mm;background:#fff}
+  #printPack .pp-runfoot{display:none}
+  #printPack h1{font-size:18pt;margin:2mm 0;break-after:avoid;page-break-after:avoid;break-inside:avoid;page-break-inside:avoid}
+  #printPack .pp-h2{font-size:13pt;margin:5mm 0 2mm;border-bottom:1px solid #000;padding-bottom:1mm;break-after:avoid;page-break-after:avoid;break-inside:avoid;page-break-inside:avoid}
+  #printPack .pp-ctitle,#printPack .pp-label{break-after:avoid;page-break-after:avoid;break-inside:avoid;page-break-inside:avoid}
   #printPack .pp-cover-meta{font-size:9pt;margin:1mm 0}
-  #printPack .pp-legend,#printPack .pp-how{font-size:9pt;border:1px solid #000;border-radius:2mm;padding:2mm;margin:3mm 0}
+  #printPack .pp-legend,#printPack .pp-how{font-size:9pt;border:1px solid #000;border-radius:2mm;padding:2mm;margin:3mm 0;box-decoration-break:clone;-webkit-box-decoration-break:clone}
   #printPack .pp-label{font-weight:700;font-size:9pt;text-transform:uppercase;letter-spacing:.03em;margin:2mm 0 1mm}
-  #printPack .pp-concept{border:1px solid #000;border-radius:2mm;padding:3mm;margin:3mm 0;break-inside:avoid}
-  #printPack .pp-sub{border-top:1px dashed #000;margin-top:3mm;padding-top:2mm}
-  #printPack .pp-ctitle{font-size:12pt;margin:0 0 1mm}
+  #printPack .pp-concept{border:1px solid #000;border-radius:2mm;padding:3mm;margin:3mm 0;break-inside:auto;page-break-inside:auto;box-decoration-break:clone;-webkit-box-decoration-break:clone;overflow-wrap:break-word;word-break:break-word}
+  #printPack .pp-sub{border-top:1px dashed #000;margin-top:3mm;padding-top:2mm;break-inside:auto;page-break-inside:auto;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+  #printPack .pp-ctitle{font-size:12pt;margin:0 0 1mm;overflow-wrap:break-word;word-break:break-word}
   #printPack .pp-sub-title{font-size:11pt}
-  #printPack .pp-tag{font-size:9pt;font-weight:400;border:1px solid #000;border-radius:2mm;padding:0 2mm;white-space:nowrap}
+  #printPack .pp-tag{font-size:9pt;font-weight:400;border:1px solid #000;border-radius:2mm;padding:0 2mm;white-space:normal;overflow-wrap:break-word}
   #printPack ul,#printPack ol{margin:1mm 0;padding-left:6mm}
-  #printPack li{margin:1mm 0}
-  #printPack .pp-def,#printPack .pp-words,#printPack .pp-used,#printPack .pp-links{margin:2mm 0}
+  #printPack li{margin:1mm 0;break-inside:avoid;page-break-inside:avoid}
+  /* All-links rows carry unbounded Stage-5 Why/Fail answers: they must be
+     allowed to fragment, otherwise an oversized avoid block gets pushed and
+     clipped instead of continued. Short per-concept/scenario lists above
+     keep avoid; the full adj list below explicitly re-allows breaking. */
+  #printPack .pp-adj li{break-inside:auto;page-break-inside:auto}
+  #printPack .pp-def,#printPack .pp-words,#printPack .pp-used,#printPack .pp-links{margin:2mm 0;break-inside:auto;page-break-inside:auto;overflow-wrap:break-word;word-break:break-word;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+  #printPack .pp-l5{margin:2mm 0;border-left:1px solid #000;padding-left:2mm;break-inside:auto;page-break-inside:auto;overflow-wrap:break-word;word-break:break-word;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+  #printPack .pp-mapimg{break-inside:avoid;page-break-inside:avoid}
   #printPack .pp-mapimg svg{width:100%;height:auto;max-height:90mm;border:1px solid #000}
   #printPack .pp-mapimg svg *{stroke:#000 !important;fill:none !important}
   #printPack .pp-mapimg svg text,#printPack .pp-mapimg svg .node-label,#printPack .pp-mapimg svg .edge-label{fill:#000 !important;stroke:none !important}
-  #printPack img{max-width:60mm;max-height:45mm;filter:grayscale(100%)}
-  #printPack .pp-diag{margin:2mm 0;break-inside:avoid}
+  #printPack img{max-width:60mm;max-height:45mm;filter:grayscale(100%);page-break-inside:avoid;break-inside:avoid}
+  #printPack .pp-diag{margin:2mm 0;break-inside:avoid;page-break-inside:avoid}
   #printPack .pp-diag-cap,#printPack .pp-caption{font-size:8pt;font-style:italic}
   #printPack .pp-foot{font-size:8pt;border-top:1px solid #000;margin-top:5mm;padding-top:2mm}
   #printPack a{color:#000;text-decoration:none}

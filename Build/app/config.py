@@ -8,10 +8,11 @@ user instruction ("remove gemini api and lm studio api") — the same treatment
 as the S2c GLM removal. Removed env names are no longer honoured
 (LMSTUDIO_API_KEY / LMSTUDIO_BASE_URL / GOOGLE_API_KEY / GEMINI_API_KEY); the
 LLM_MODELS stale-name guard still drops ids from removed providers (glm*,
-gemini*, google/gemma-*, nvidia-nemotron-*) so old .env lines cannot 400 the
-remaining chain. History: Gemini (S1, 429/503) -> GLM (S2b, removed S2c) ->
-Groq (S2c) -> LM Studio (S2d) -> Groq (S2e) -> Gemini + LM Studio removed
-(S2f) -> DeepSeek added selectable (S2g).
+gemini*, google/gemma-*, nvidia-nemotron-*, qwen*, groq*) so old .env lines
+cannot 400 the remaining chain. History: Gemini (S1, 429/503) -> GLM (S2b,
+removed S2c) -> Groq (S2c) -> LM Studio (S2d) -> Groq (S2e) -> Gemini + LM
+Studio removed (S2f) -> DeepSeek added selectable (S2g) -> Groq removed,
+OpenCode Go primary (S2i).
 
 S2g (Oct 2026): DeepSeek added as a selectable provider per user instruction
 ("Add this deepseek api and test with it") — an OpenAI-compatible commercial
@@ -32,22 +33,29 @@ chain names what actually serves.
 
 S2h (2026-10-23, grill G-Route): routing moved to a MIXED CHAIN — the
 LLM_MODELS list may combine provider ids and every chain link resolves its
-provider by model id (qwen/* -> Groq, deepseek-* -> DeepSeek), one attempt
-per link, full list -> labelled stub. LLM_PROVIDER is REMOVED (a global
-selector contradicts per-activity chain order): free Groq serves every
-normal click, paid DeepSeek answers only when Groq stumbles (429/5xx/etc)
-or is deliberately promoted via LLM_MODELS reorder. Default chain (G3:
-free-first on P1 extract AND P2 verify): qwen/qwen3.8-27b ->
-deepseek-flash. A stub on stage then requires BOTH vendors to fail at
-once (or no keys); /api/health reports the first KEYED chain link.
+provider by model id, one attempt per link, full list -> labelled stub.
+LLM_PROVIDER is REMOVED (a global selector contradicts per-activity chain
+order).
 
-Env names locked (Integration_Tracker; S2f purge -> S2g/S2g+ -> S2h chain):
+S2i (2026-11-26): Groq REMOVED entirely per user instruction ("Remove qwen
+entirely") — qwen/* ids and GROQ_* env are unroutable stale, same treatment
+as S2c/S2f. New chain (primary -> backup): muse-spark-1.3-contributor
+(OpenCode Go, https://opencode.ai/inference/go/openai/v1/chat/completions,
+Bearer OPENCODE_API_KEY, x-opencode-session + custom User-Agent required) ->
+deepseek-flash (paid backup, thinking off). Spark native API is
+openai-responses but Console translates every text model across APIs, so the
+shared chat-completions transport works unchanged (content-only read, json
+object mode for P2-P5, list mode for P1). Contributor tier trains on prompts
+(Not ZDR) — enable "Allow paid endpoints that train" in Console Privacy.
+
+Env names locked (Integration_Tracker; S2f purge -> S2g/S2g+ -> S2h chain -> S2i Go primary):
   LLAMA_CLOUD_API_KEY
-  GROQ_API_KEY
-  GROQ_BASE_URL (default https://api.groq.com/openai/v1)
+  OPENCODE_API_KEY
+  OPENCODE_BASE_URL (default https://opencode.ai/inference/go/openai/v1)
+  OPENCODE_SESSION_ID (default cognimap-live-v1, stable x-opencode-session)
   DEEPSEEK_API_KEY
   DEEPSEEK_BASE_URL (default https://api.deepseek.com)
-  LLM_MODELS=mixed chain (default qwen/qwen3.8-27b,deepseek-flash; G3 free-first)
+  LLM_MODELS=mixed chain (default muse-spark-1.3-contributor,deepseek-flash; Go primary)
   LLAMA_TIER (agentic|agentic_plus, default agentic)
   COGNIMAP_MODE (demo|auto, default auto — grill 2026-10-29: `demo`
     forces the stub engine even when keys are present, so the supervisor
@@ -58,9 +66,7 @@ S2h purge: LLM_PROVIDER is no longer honoured (chain routes by model id).
 Limits (S6, decided here so parse + routes share them):
   MAX_PDF_BYTES = 20 MiB
   PAGE_CAP for agentic_plus escalation hint = 50 pages (manual flag wins)
-  LLM_TIMEOUT_S per chain link = 30s (S2b raised it to 60 for GLM thinking;
-    S2c reverted — Groq qwen3.8-27b answers in <1s; the value is only a hang
-    guard now that the slower local provider is gone too)
+  LLM_TIMEOUT_S per chain link = 30s
   PARSE_TIMEOUT_S = 120s
 
 os.environ only, .env via python-dotenv (gitignored). No keys ever logged.
@@ -78,36 +84,32 @@ except Exception:
     # os.environ still works without it so keyless CI stays green.
     pass
 
-DEFAULT_GROQ_MODELS = ["qwen/qwen3.8-27b"]
+DEFAULT_OPENCODE_MODELS = ["muse-spark-1.3-contributor"]
 DEFAULT_DEEPSEEK_MODELS = ["deepseek-flash"]
-# S2h (grill G-Route, G3): free-first on EVERY LLM activity — the chain order
-# IS the routing policy. Normal clicks are served free (Groq); the paid link
-# (DeepSeek flash, thinking off) answers only after an earlier link stumbles,
-# or when someone deliberately promotes it by reordering LLM_MODELS.
-DEFAULT_LLM_MODELS = DEFAULT_GROQ_MODELS + DEFAULT_DEEPSEEK_MODELS
+# S2i: Go primary -> DeepSeek backup. The chain order IS the routing policy.
+DEFAULT_LLM_MODELS = DEFAULT_OPENCODE_MODELS + DEFAULT_DEEPSEEK_MODELS
 DEFAULT_LLM_CHAIN = DEFAULT_LLM_MODELS  # backwards-compatible alias
-# Stale-id guard (S2h): ids from removed providers (glm*, gemini-*,
-# google/gemma-*, nvidia-nemotron-*) and the opaque S2g-era deepseek-chat
-# alias are dropped wherever they appear in LLM_MODELS; anything else may
-# MIX freely (routing is by id, not by a global provider switch).
+# Stale-id guard (S2i): ids from removed providers (glm*, gemini-*,
+# google/gemma-*, nvidia-nemotron-*, qwen*, groq*) and the opaque S2g-era
+# deepseek-chat alias are dropped wherever they appear in LLM_MODELS.
 _STALE_ID_PREFIXES = ("gemini", "glm", "google/gemma", "nvidia-nemotron",
-                      "deepseek-chat")
+                      "deepseek-chat", "qwen", "groq")
 
 
 def model_provider(model: str) -> str | None:
-    """Chain link id -> provider name (S2h mixed chain).
+    """Chain link id -> provider name (S2i Go-primary chain).
 
-    qwen/* ids run on Groq (free tier, LPU-fast); deepseek-* ids run on
-    DeepSeek (pay-as-you-go failover) EXCEPT the opaque deepseek-chat alias —
-    S2g+ pinned deepseek-flash and the router enforces the pin by id, so the
-    config always names what actually serves. Unknown/unroutable ids return
-    None — the provider dispatcher raises and the chain advances.
+    muse-spark-* ids run on OpenCode Go (subscription, 1M ctx); deepseek-*
+    ids run on DeepSeek (pay-as-you-go backup) EXCEPT the opaque deepseek-chat
+    alias — S2g+ pinned deepseek-flash and the router enforces the pin by id.
+    Removed qwen/groq ids return None. Unknown/unroutable ids return None —
+    the provider dispatcher raises and the chain advances.
     """
     mid = (model or "").strip().lower()
     if mid == "deepseek-chat":
         return None
-    if mid.startswith("qwen/"):
-        return "groq"
+    if mid.startswith("muse-spark-"):
+        return "opencode"
     if mid.startswith("deepseek-"):
         return "deepseek"
     return None
@@ -123,14 +125,19 @@ def get_llama_key() -> str | None:
     return v or None
 
 
-def get_groq_key() -> str | None:
-    v = (os.environ.get("GROQ_API_KEY") or "").strip()
+def get_opencode_key() -> str | None:
+    v = (os.environ.get("OPENCODE_API_KEY") or "").strip()
     return v or None
 
 
-def get_groq_base_url() -> str:
-    raw = (os.environ.get("GROQ_BASE_URL") or "").strip()
-    return (raw or "https://api.groq.com/openai/v1").rstrip("/")
+def get_opencode_base_url() -> str:
+    raw = (os.environ.get("OPENCODE_BASE_URL") or "").strip()
+    return (raw or "https://opencode.ai/inference/go/openai/v1").rstrip("/")
+
+
+def get_opencode_session_id() -> str:
+    raw = (os.environ.get("OPENCODE_SESSION_ID") or "").strip()
+    return raw or "cognimap-live-v1"
 
 
 def get_deepseek_key() -> str | None:
@@ -203,12 +210,11 @@ def is_llama_live() -> bool:
 def get_llm_key(model: str) -> str | None:
     """Live key for the provider serving `model` (None when not configured).
 
-    S2h: per-LINK resolution by model id — a chain may carry links from both
-    providers and each link uses its own key. Keys are never logged.
+    S2i: per-LINK resolution by model id.
     """
     provider = model_provider(model)
-    if provider == "groq":
-        return get_groq_key()
+    if provider == "opencode":
+        return get_opencode_key()
     if provider == "deepseek":
         return get_deepseek_key()
     return None
@@ -224,11 +230,9 @@ def is_llm_live() -> bool:
 def llm_status() -> dict:
     """Additive health payload fragment: {llm: live|stub, llm_model}.
 
-    S2h mixed chain: llm_model reports the first KEYED link — the one a
-    normal click would hit next (later paid links only fire after a
-    stumble). stub only when every link lacks a key. Demo-forced mode
-    reports stub even with keys present (data_mode in /api/health tells
-    the two stub causes apart).
+    S2i chain: llm_model reports the first KEYED link — the one a
+    normal click would hit next (DeepSeek backup only fires after a
+    stumble). stub only when every link lacks a key.
     """
     if is_demo_forced():
         return {"llm": "stub", "llm_model": "stub"}
@@ -255,3 +259,18 @@ def upload_root() -> str:
 def diagram_root() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
     return os.path.normpath(os.path.join(here, "..", "static", "diagrams"))
+
+
+def parse_cache_root() -> str:
+    """Content-addressed parse cache: Build/uploads/.parse_cache/.
+
+    Keyed by sha256(pdf_bytes) + tier, so the same PDF in ANY session or
+    profile reuses one LlamaParse result (no re-spend). Dot-dir so it never
+    collides with per-session Build/uploads/{sid}/ dirs. Disk only, no
+    store schema change; ignored by git via Build/uploads/.
+    Overridable via COGNIMAP_PARSE_CACHE_DIR (tests).
+    """
+    raw = (os.environ.get("COGNIMAP_PARSE_CACHE_DIR") or "").strip()
+    if raw:
+        return os.path.normpath(raw)
+    return os.path.normpath(os.path.join(upload_root(), ".parse_cache"))

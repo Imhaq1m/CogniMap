@@ -355,9 +355,14 @@
     // counted = current-iteration pool only; display = counted + old.
     const curIter = parseInt(st.iteration || 1, 10) || 1;
     const iterOf = (c) => { try { return parseInt(c.iteration || 1, 10) || 1; } catch (_e) { return 1; } };
-    const visible = phase === 'phase1'
+    // Materials gate: iteration-1 steps1-2 paints empty even when DB holds
+    // confirmed concepts (Live Demo jumped back via present 1). DB untouched —
+    // L1-2+ repaints the same rows. curIter>1 keeps old-iteration background
+    // so continuous study still shows the prior map in steps1-2.
+    const _isMaterials = (currentStage === 'steps1-2' && curIter === 1);
+    const visible = _isMaterials ? [] : (phase === 'phase1'
       ? concepts.filter(c => counted.has(c.id) || iterOf(c) < curIter)
-      : concepts;
+      : concepts);
     const n = visible.length;
     const CX = 300, CY = 168, R = n <= 1 ? 0 : Math.min(200, 52 + 20 * n);
     // UI_ISSUES.txt Problem 1 (free move): circular layout is the DEFAULT;
@@ -375,14 +380,22 @@
       }
     });
     try {
-      const merged = {};
-      visible.forEach(c => { merged[c.id] = pos[c.id]; });
-      savePositions(merged);
+      // Materials gate: don't wipe saved node positions while hiding.
+      if (!_isMaterials) {
+        const merged = {};
+        visible.forEach(c => { merged[c.id] = pos[c.id]; });
+        savePositions(merged);
+      }
     } catch (_e) { /* persistence optional */ }
     const byId = {};
     visible.forEach(c => { byId[c.id] = c; });
     const linkable = canLink();
-    const edges = (st.links || []).filter(L => pos[L.a_id] && pos[L.b_id]);
+    // Demo gate: links exist in DB early (Live Demo N-1 pre-fill) but must
+    // not render before L4 — backend only allows create in L4, so pre-L4
+    // stages (steps1-2/L1-2/L3) render nodes only. L4/L5/Phase2/done show.
+    // Allowlist (unknown stage hides) so a failed /state never leaks L4 setup.
+    const _showEdges = (currentStage === 'L4' || currentStage === 'L5' || currentStage === 'Phase2' || currentStage === 'done');
+    const edges = _showEdges ? (st.links || []).filter(L => pos[L.a_id] && pos[L.b_id]) : [];
     const edgesSvg = edges.map(L => {
       const A = pos[L.a_id], B = pos[L.b_id];
       // UI_ISSUES.txt Problem 4: arrowhead was hidden under the target node

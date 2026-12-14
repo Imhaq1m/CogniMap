@@ -95,10 +95,10 @@ def start_l3(sid, uid, concepts):
 
 
 def force_live(monkeypatch, deepseek=False):
-    monkeypatch.setenv("GROQ_API_KEY", "dummy-key-not-logged")
+    monkeypatch.setenv("OPENCODE_API_KEY", "dummy-key-not-logged")
     if deepseek:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy-key-not-logged")
-    monkeypatch.delenv("GROQ_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENCODE_BASE_URL", raising=False)
     monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_MODELS", raising=False)  # default mixed chain
 
@@ -344,18 +344,21 @@ def test_validate_eval_results_shape_structural_raises():
             llm.validate_eval_results_shape(bad, ["c1"])
 
 
-# ---- caps + P1 trim (G5) ----
+# ---- caps + P1 trim (S2i: Go primary 100k window) ----
 
 def test_s3_caps_and_p1_trim():
-    assert llm._max_tokens(shape="p3") == llm.GROQ_MAX_TOKENS_SCENARIO == 350
-    assert llm._max_tokens(shape="p4") == llm.GROQ_MAX_TOKENS_EVAL == 450
-    assert llm._max_tokens(shape="p1") == llm.GROQ_MAX_TOKENS_EXTRACT
-    assert llm._max_tokens(shape="p2") == llm.GROQ_MAX_TOKENS
+    assert llm._max_tokens(shape="p3") == llm.DEEPSEEK_MAX_TOKENS_SCENARIO == 350
+    assert llm._max_tokens(shape="p4") == llm.DEEPSEEK_MAX_TOKENS_EVAL == 450
+    assert llm._max_tokens(shape="p1") == llm.DEEPSEEK_MAX_TOKENS_EXTRACT == 2000
+    assert llm._max_tokens(shape="p2") == llm.DEEPSEEK_MAX_TOKENS == 200
     # Legacy flag stays compatible (provider-swap test untouched).
-    assert llm._max_tokens(extract=True) == llm.GROQ_MAX_TOKENS_EXTRACT
-    assert llm._max_tokens() == llm.GROQ_MAX_TOKENS
-    prompt = llm.build_p1_user("X" * 9000, [])
-    assert ("X" * 8000) in prompt and ("X" * 8001) not in prompt  # G5 trim
+    assert llm._max_tokens(extract=True) == llm.DEEPSEEK_MAX_TOKENS_EXTRACT
+    assert llm._max_tokens() == llm.DEEPSEEK_MAX_TOKENS
+    # Go primary gets reasoning headroom via per-link override.
+    assert llm._max_tokens_for_model("p3", "muse-spark-1.3-contributor") == 4000
+    assert llm._max_tokens_for_model("p2", "muse-spark-1.3-contributor") == 2000
+    prompt = llm.build_p1_user("X" * 120000, [])
+    assert ("X" * 100000) in prompt and ("X" * 100001) not in prompt
 
 
 # ---- generate: keyless + live mocked + chain semantics ----
@@ -388,7 +391,7 @@ def test_l3_generate_live_mocked(monkeypatch):
     g = client.post(f"/api/sessions/{s['id']}/l3/generate",
                     params={"user_id": u["id"]}).json()
     # Labels name the first KEYED link; ids never leak; the APP's chunk stored.
-    assert g["mode"] == "live" and g["model"] == "qwen/qwen3.8-27b"
+    assert g["mode"] == "live" and g["model"] == "muse-spark-1.3-contributor"
     assert "fallback_reason" not in g
     assert "warning" not in g
     assert "concept_ids" not in g
@@ -400,16 +403,16 @@ def test_l3_generate_live_mocked(monkeypatch):
     # One object-mode call at the P3 cap, server-resolved rows only.
     assert len(calls) == 1
     c = calls[0]
-    assert c["model"] == "qwen/qwen3.8-27b"
+    assert c["model"] == "muse-spark-1.3-contributor"
     assert c["system"] == llm.P3_SYSTEM
     assert c["kwargs"].get("json_mode") is True
-    assert c["kwargs"].get("max_tokens") == llm.GROQ_MAX_TOKENS_SCENARIO
+    assert c["kwargs"].get("max_tokens") == llm.OPENCODE_MAX_TOKENS_SCENARIO
     assert "CHUNK_IDS: [\"c1\", \"c2\"]" in c["user"]
     assert "stored explanation for c1" in c["user"]
     assert "user_id" not in c["user"] and "session" not in c["user"].lower()
 
 
-def test_l3_generate_chain_advance_groq_429_to_deepseek(monkeypatch):
+def test_l3_generate_chain_advance_primary_429_to_deepseek(monkeypatch):
     u = mk_user("genAdv")
     s = mk_session(u["id"])
     start_l3(s["id"], u["id"], [main_row("c1")])
@@ -418,7 +421,7 @@ def test_l3_generate_chain_advance_groq_429_to_deepseek(monkeypatch):
 
     def flaky(model, system, user, *a, **k):
         calls.append(model)
-        if model == "qwen/qwen3.8-27b":
+        if model == "muse-spark-1.3-contributor":
             raise RuntimeError("HTTP 429 quota exceeded")
         return p3_from_prompt(user)
 
@@ -429,7 +432,7 @@ def test_l3_generate_chain_advance_groq_429_to_deepseek(monkeypatch):
     # submit, second vendor, mode=live, chain-echo-validated.
     assert g["mode"] == "live" and g["model"] == "deepseek-flash"
     assert "fallback_reason" not in g
-    assert calls == ["qwen/qwen3.8-27b", "deepseek-flash"]
+    assert calls == ["muse-spark-1.3-contributor", "deepseek-flash"]
 
 
 def test_l3_generate_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
@@ -450,9 +453,9 @@ def test_l3_generate_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
     assert "fallback_reason" not in g
     reason = next(r.getMessage() for r in caplog.records
                   if "l3 generate: mode=stub reason=" in r.getMessage())
-    assert "qwen/qwen3.8-27b: RuntimeError" in reason
+    assert "muse-spark-1.3-contributor: RuntimeError" in reason
     # One attempt per link; the unkeyed link was skipped, not attempted.
-    assert [c["model"] for c in calls] == ["qwen/qwen3.8-27b"]
+    assert [c["model"] for c in calls] == ["muse-spark-1.3-contributor"]
     assert "unkeyed links skipped: deepseek-flash" in reason
 
 
@@ -508,12 +511,12 @@ def test_l3_submit_live_one_merged_call_and_tier1_rule_based(monkeypatch):
     p4 = [c for c in calls if c["system"] == llm.P4_SYSTEM]
     assert len(p4) == 1
     assert p4[0]["kwargs"].get("json_mode") is True
-    assert p4[0]["kwargs"].get("max_tokens") == llm.GROQ_MAX_TOKENS_EVAL
+    assert p4[0]["kwargs"].get("max_tokens") == llm.OPENCODE_MAX_TOKENS_EVAL
     # Tier-1 wrong pick (blue or not) never reaches the model (G4/G-carries).
     assert f"concept_id: {wrong_pick}" not in p4[0]["user"]
     assert "concept_id: c1" in p4[0]["user"] and "concept_id: c2" in p4[0]["user"]
     # Results merge: two live entries + one rule-based tier-1 flag.
-    assert j["mode"] == "live" and j["model"] == "qwen/qwen3.8-27b"
+    assert j["mode"] == "live" and j["model"] == "muse-spark-1.3-contributor"
     assert j["scenario_cleared"] is False  # wrong pick blocks clear
     row = next(r for r in j["results"] if r["concept_id"] == wrong_pick)
     assert row["passed"] is False and "not related" in row["feedback"]
@@ -704,7 +707,7 @@ def test_l3_submit_chain_dead_lenient_stub_clears(monkeypatch, caplog):
     assert store.l3_status(s["id"])["cleared"] == 1
     reason = next(r.getMessage() for r in caplog.records
                   if "l3 submit: mode=stub reason=" in r.getMessage())
-    assert "qwen/qwen3.8-27b: RuntimeError" in reason
+    assert "muse-spark-1.3-contributor: RuntimeError" in reason
     assert "unkeyed links skipped: deepseek-flash" in reason
 
 

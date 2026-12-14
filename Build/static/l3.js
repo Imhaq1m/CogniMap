@@ -48,20 +48,27 @@
     // to reveal — render the pool unchecked; tiers 1 (wrong) and 4
     // (omission) stay live.
     const pool = current.pool || [];
+    const details = current.locked_details || {};
     // MOTION.md slice 6: --i drives the 40ms left-to-right cascade (style.css).
     el('scnConcepts').innerHTML = `<b>Concepts</b>` + pool.map((cid, i) => {
       const locked = (current.locked_passed || []).includes(cid);
+      const det = details[cid] || {};
+      const just = locked ? (det.justification || 'Locked green from earlier pass.') : '';
+      const fb = locked ? (det.feedback || '') : '';
       return `<div class="scn-row${locked ? ' locked-green' : ''}" style="--i:${i}" data-cid="${esc(cid)}">
         <label><input type="checkbox" data-act="check" ${locked ? 'checked disabled' : ''}>
         ${esc(titles[cid] || cid)}${locked ? ' ✔' : ''}</label>
-        <textarea data-act="just" rows="2" placeholder="Justification — why does it apply?" ${locked ? 'disabled' : ''}>${locked ? 'Locked green from earlier pass.' : ''}</textarea>
-        <div data-act="res"></div>
+        <textarea data-act="just" rows="2" placeholder="Justification — why does it apply?" ${locked ? 'disabled' : ''}>${esc(just)}</textarea>
+        <div data-act="res">${locked && fb ? `<div class="fb-ok">Result: correct ✔ (locked)</div><div>${esc(fb)}</div>` : ''}</div>
       </div>`;
     }).join('');
     el('scnMsg').innerHTML = '';
   }
 
   async function generate() {
+    const btn = el('genBtn');
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Generating…'; }
     try {
       const j = await api('/api/sessions/' + SID + '/l3/generate' + q(), { method: 'POST' });
       paint(j.progress);
@@ -76,6 +83,9 @@
       el('scnmodal').classList.add('open');
     } catch (err) {
       el('l3progress').innerHTML = 'Level 3 [Apply] — ' + esc(err.message);
+    } finally {
+      if (btn) btn.textContent = orig;
+      try { await refresh(); } catch (e) { if (btn) btn.disabled = false; }
     }
   }
 
@@ -95,6 +105,10 @@
     // stays put and re-drives manually; close never force-advances on stale
     // state.
     _pendingL4 = false; _pendingNext = false;
+    const btn = el('scnSubmit');
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Submitting…'; }
+    el('scnMsg').innerHTML = '<div class="muted">Grading…</div>';
     const rows = [...document.querySelectorAll('#scnConcepts .scn-row')];
     const selections = rows.filter(r => {
       const box = r.querySelector('[data-act=check]');
@@ -127,6 +141,7 @@
       }
       if (j.scenario_cleared) {
         current.locked_passed = j.locked_passed;
+        mergeLockedDetails(j, selections);
         renderResultsOnly(j);
         // UI issue 1 (+ between-scenarios extension): the panel never closes
         // or replaces itself — on any clear the user reviews the feedback,
@@ -139,6 +154,7 @@
             `<div>Review the feedback above, then close this panel for the next scenario.</div>`;
       } else {
         current.locked_passed = j.locked_passed; // failed ones stay editable, passed lock green
+        mergeLockedDetails(j, selections);
         renderResultsOnly(j);
       }
       // S7 banner (additive): stub submit grading warns inside the panel.
@@ -158,7 +174,29 @@
       }
     } catch (err) {
       el('scnMsg').innerHTML = `<div class="fb-bad">${esc(err.message)}</div>`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig || 'Submit'; }
     }
+  }
+
+  // Keep the in-memory locked answers so close (x) + reopen without a
+  // server round-trip still shows the green justifications, not placeholders.
+  function mergeLockedDetails(j, selections) {
+    try {
+      current.locked_details = current.locked_details || {};
+      const justById = {};
+      (selections || []).forEach(s => { justById[s.concept_id] = s.justification; });
+      (j.results || []).forEach(r => {
+        if (r.locked) return; // server echo of an older pass — keep stored detail
+        if (r.passed) {
+          current.locked_details[r.concept_id] = {
+            justification: justById[r.concept_id] || '',
+            feedback: r.feedback || '',
+            hint: r.hint || '',
+          };
+        }
+      });
+    } catch (e) { /* details optional */ }
   }
 
   // Re-render rows so newly-locked concepts turn green/disabled without losing typed text.

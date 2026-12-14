@@ -25,7 +25,7 @@ from app.main import app
 client = TestClient(app)
 
 # Every LLM key the code understands — forced absent to prove stub paths.
-_KEYLESS_ENV = ("LLAMA_CLOUD_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY")
+_KEYLESS_ENV = ("LLAMA_CLOUD_API_KEY", "OPENCODE_API_KEY", "DEEPSEEK_API_KEY")
 
 
 def mk_user(prefix="s1"):
@@ -98,7 +98,7 @@ def test_extract_with_status_stub_labels(monkeypatch):
 
 def test_fallback_bad_key_goes_stub(monkeypatch):
     # S2h: links route by id; chain fails -> labelled stub, never 502.
-    monkeypatch.setenv("GROQ_API_KEY", "bad-key-for-test")
+    monkeypatch.setenv("OPENCODE_API_KEY", "bad-key-for-test")
     monkeypatch.delenv("LLM_MODELS", raising=False)
     # Force the chain to fail fast without network.
     monkeypatch.setattr(llm, "_llm_generate", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("401 bad key")))
@@ -110,7 +110,7 @@ def test_fallback_bad_key_goes_stub(monkeypatch):
 
 
 def test_fallback_bad_json_goes_stub(monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "dummy")
+    monkeypatch.setenv("OPENCODE_API_KEY", "dummy")
     monkeypatch.delenv("LLM_MODELS", raising=False)
     monkeypatch.setattr(llm, "_llm_generate", lambda *a, **k: "not-json {{{")
     parsed = parse.parse_pdf("demo.pdf")

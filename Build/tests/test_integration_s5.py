@@ -113,10 +113,10 @@ def start_l5(sid, uid, concepts, edge_types=None):
 
 
 def force_live(monkeypatch, deepseek=False):
-    monkeypatch.setenv("GROQ_API_KEY", "dummy-key-not-logged")
+    monkeypatch.setenv("OPENCODE_API_KEY", "dummy-key-not-logged")
     if deepseek:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy-key-not-logged")
-    monkeypatch.delenv("GROQ_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENCODE_BASE_URL", raising=False)
     monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_MODELS", raising=False)  # default mixed chain
 
@@ -308,11 +308,12 @@ def test_validate_probe_eval_shape_structural_raises():
 # ---- caps (S5-G4) ----
 
 def test_s5_caps():
-    assert llm._max_tokens(shape="p5") == llm.GROQ_MAX_TOKENS_PROBE == 400
-    assert llm._max_tokens(shape="p4") == llm.GROQ_MAX_TOKENS_EVAL == 450
-    assert llm._max_tokens(shape="p3") == llm.GROQ_MAX_TOKENS_SCENARIO
-    assert llm._max_tokens(extract=True) == llm.GROQ_MAX_TOKENS_EXTRACT
-    assert llm._max_tokens() == llm.GROQ_MAX_TOKENS  # legacy flag intact
+    assert llm._max_tokens(shape="p5") == llm.DEEPSEEK_MAX_TOKENS_PROBE == 400
+    assert llm._max_tokens(shape="p4") == llm.DEEPSEEK_MAX_TOKENS_EVAL == 450
+    assert llm._max_tokens(shape="p3") == llm.DEEPSEEK_MAX_TOKENS_SCENARIO == 350
+    assert llm._max_tokens(extract=True) == llm.DEEPSEEK_MAX_TOKENS_EXTRACT == 2000
+    assert llm._max_tokens() == llm.DEEPSEEK_MAX_TOKENS == 200  # legacy flag intact
+    assert llm._max_tokens_for_model("p5", "muse-spark-1.3-contributor") == 6000
 
 
 # ---- keyless: frozen stub labels + no leak ----
@@ -354,15 +355,15 @@ def test_l5_probe_live_one_call_both_sides(monkeypatch):
     lid = probe_needed(s, u["id"])
     j = submit_probe(s, u["id"], lid)
     # Labels name the actually-served (first keyed) link.
-    assert j["mode"] == "live" and j["model"] == "qwen/qwen3.8-27b"
+    assert j["mode"] == "live" and j["model"] == "muse-spark-1.3-contributor"
     assert "fallback_reason" not in j and "warning" not in j
     # ONE P5 call: object mode at the p5 cap, owned lanes only.
     assert len(calls) == 1
     c = calls[0]
-    assert c["model"] == "qwen/qwen3.8-27b"
+    assert c["model"] == "muse-spark-1.3-contributor"
     assert c["system"] == llm.P5_SYSTEM
     assert c["kwargs"].get("json_mode") is True
-    assert c["kwargs"].get("max_tokens") == llm.GROQ_MAX_TOKENS_PROBE
+    assert c["kwargs"].get("max_tokens") == llm.OPENCODE_MAX_TOKENS_PROBE
     assert 'GRADED_SIDES: ["why", "fail"]' in c["user"]
     assert "- why: why answer" in c["user"] and "- fail: fail answer" in c["user"]
     assert "stored explanation for m0" in c["user"]  # server-resolved ground
@@ -471,7 +472,7 @@ def test_l5_probe_chain_advance_groq_429_to_deepseek(monkeypatch):
 
     def flaky(model, system, user, *a, **k):
         calls.append(model)
-        if model == "qwen/qwen3.8-27b":
+        if model == "muse-spark-1.3-contributor":
             raise RuntimeError("HTTP 429 quota exceeded")
         return _probe_json(user)
 
@@ -481,7 +482,7 @@ def test_l5_probe_chain_advance_groq_429_to_deepseek(monkeypatch):
     # The stumble never reaches a stub while the paid link is keyed.
     assert j["mode"] == "live" and j["model"] == "deepseek-flash"
     assert "fallback_reason" not in j
-    assert calls == ["qwen/qwen3.8-27b", "deepseek-flash"]
+    assert calls == ["muse-spark-1.3-contributor", "deepseek-flash"]
 
 
 def test_l5_probe_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
@@ -501,10 +502,10 @@ def test_l5_probe_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
     assert "fallback_reason" not in j
     reason = next(r.getMessage() for r in caplog.records
                   if "l5 probe: mode=stub reason=" in r.getMessage())
-    assert "qwen/qwen3.8-27b: RuntimeError" in reason
+    assert "muse-spark-1.3-contributor: RuntimeError" in reason
     assert "unkeyed links skipped: deepseek-flash" in reason
     # One attempt per link; the unkeyed link was skipped, not attempted.
-    assert [c["model"] for c in calls] == ["qwen/qwen3.8-27b"]
+    assert [c["model"] for c in calls] == ["muse-spark-1.3-contributor"]
 
 
 # ---- S5-G2: locked-side lanes + frozen pass; S5-G7a: rules ----
@@ -670,7 +671,7 @@ def test_l5_mocked_live_full_run_seed_phase1(monkeypatch):
     for _ in range(6):
         lid = probe_needed(s, u["id"])
         j = submit_probe(s, u["id"], lid)
-        assert j["mode"] == "live" and j["model"] == "qwen/qwen3.8-27b"
+        assert j["mode"] == "live" and j["model"] == "muse-spark-1.3-contributor"
         if j["phase2_ready"]:
             phase2_seen = True
     assert phase2_seen

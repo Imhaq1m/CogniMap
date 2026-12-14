@@ -44,6 +44,21 @@
     return '';
   }
 
+  function latestL5(trail, linkId) {
+    // Latest Stage-5 probe for a link: answers + AI feedback + hints.
+    // Mirrors latestPassedParaphrase (trail is append-only, highest id wins).
+    const rows = (trail || []).filter(t => t.stage === 'L5' && t.link_id === linkId);
+    if (!rows.length) return null;
+    rows.sort((a, b) => (a.id || 0) - (b.id || 0));
+    for (let i = rows.length - 1; i >= 0; i--) {
+      try {
+        const p = JSON.parse(rows[i].payload || '{}');
+        if (p && (p.why_answer !== undefined || p.fail_answer !== undefined)) return p;
+      } catch (e) { /* skip */ }
+    }
+    return null;
+  }
+
   function scenarioText(scn) {
     const t = ((scn && scn.text) || '').replace(/\s+/g, ' ').trim();
     if (!t) return '(no text)';
@@ -123,11 +138,42 @@
     return esc(a) + ' —' + esc(t) + '→ ' + esc(b) + esc(st);
   }
 
+  // Stage 5 defenses: latest probe per link — the student's Why/When answers
+  // plus the AI feedback + hints from the same trail row (the same record
+  // history.js renders). Falls back to the link row's stored answers when
+  // no L5 trail row exists yet. Text-only, B&W-safe.
+  function l5DefensesHtml(L, fb) {
+    fb = fb || {};
+    const why = ((fb.why_answer !== undefined ? fb.why_answer : L.why_answer) || '').trim() || '— not defended yet —';
+    const fail = ((fb.fail_answer !== undefined ? fb.fail_answer : L.fail_answer) || '').trim() || '— not defended yet —';
+    const whySt = (fb.why_passed === true || fb.why_passed === 1 || L.why_passed === true || L.why_passed === 1) ? ' ●' : (why === '— not defended yet —' ? '' : ' ○');
+    const failSt = (fb.fail_passed === true || fb.fail_passed === 1 || L.fail_passed === true || L.fail_passed === 1) ? ' ●' : (fail === '— not defended yet —' ? '' : ' ○');
+    const whyFb = (fb.why_feedback || '').trim();
+    const failFb = (fb.fail_feedback || '').trim();
+    const whyHint = (fb.why_hint || '').trim();
+    const failHint = (fb.fail_hint || '').trim();
+    let h = '<div class="pp-l5"><div class="pp-label">Stage 5 defense</div>'
+      + '<div><b>Why it holds?' + esc(whySt) + '</b> ' + esc(why) + '</div>'
+      + (whyFb ? '<div class="pp-caption">Feedback: ' + esc(whyFb) + '</div>' : '')
+      + (whyHint ? '<div class="pp-caption">Hint: ' + esc(whyHint) + '</div>' : '')
+      + '<div><b>When it fails?' + esc(failSt) + '</b> ' + esc(fail) + '</div>'
+      + (failFb ? '<div class="pp-caption">Feedback: ' + esc(failFb) + '</div>' : '')
+      + (failHint ? '<div class="pp-caption">Hint: ' + esc(failHint) + '</div>' : '')
+      + '</div>';
+    return h;
+  }
+
   async function buildPack(opts) {
     const data = await collect();
     const { sess, concepts, links, scenarios, trail, pctLine } = data;
     const byId = {};
-    (concepts || []).forEach(c => { byId[c.id] = c; });
+    (concepts || []).forEach(c => {
+      const cid = c.id || c.concept_id || '';
+      if (cid) byId[cid] = c;
+      if (c.id) byId[c.id] = c;
+      if (c.concept_id) byId[c.concept_id] = c;
+      c._cid = cid;
+    });
     const wsName = sess.name || sess.file || SID;
     const fileLbl = sess.file || '';
     const stage = sess.stage || 'steps1-2';
@@ -137,13 +183,24 @@
     const draftTag = isDone ? 'FINAL' : 'DRAFT';
 
     const mains = (concepts || []).filter(c => c.kind === 'main');
+    const mainIds = {};
+    mains.forEach(c => { if (c._cid) mainIds[c._cid] = true; });
     const subsByParent = {};
     (concepts || []).filter(c => c.kind === 'sub').forEach(s => {
       const p = s.parent_id || '';
       (subsByParent[p] = subsByParent[p] || []).push(s);
     });
+    // Orphan fallback: subs whose parent_id matches no rendered main (or is
+    // empty) were previously dropped silently and read as "whole concept
+    // missing" in print. Render them under an explicit Ungrouped heading.
+    const orphanSubs = (concepts || []).filter(c =>
+      c.kind === 'sub' && !(c.parent_id && mainIds[c.parent_id]));
+    // Defensive: any concept with an unexpected kind (schema says main|sub)
+    // must still print rather than vanish.
+    const oddKind = (concepts || []).filter(c => c.kind !== 'main' && c.kind !== 'sub');
 
     function conceptBlock(c) {
+      const cid = c._cid || c.id;
       const isBlue = c.source === 'user_added';
       let h = '<section class="pp-concept">';
       h += '<h3 class="pp-ctitle">' + esc(c.title) + ' <span class="pp-tag">' + esc(tagFor(c)) + '</span></h3>';
@@ -156,7 +213,7 @@
           + '<div>' + esc(c.explanation_text || '—') + '</div></div>';
       }
       if (opts.words && !isBlue) {
-        const para = latestPassedParaphrase(trail, c.id);
+        const para = latestPassedParaphrase(trail, cid);
         if (para) {
           h += '<div class="pp-words"><div class="pp-label">In your words (last passed)</div>'
             + '<div>' + esc(para) + '</div></div>';
@@ -165,27 +222,29 @@
         // Blue saved text already shown above; no duplicate box.
       }
       if (opts.scenarios) {
-        const used = (scenarios || []).filter(s => (s.concept_ids || []).includes(c.id));
+        const used = (scenarios || []).filter(s => (s.concept_ids || []).includes(cid));
         if (used.length) {
           h += '<div class="pp-used"><div class="pp-label">Used in ' + used.length + ' scenario(s)</div><ul>'
             + used.map(s => '<li>' + esc(scenarioText(s)) + '</li>').join('') + '</ul></div>';
         }
       }
       if (opts.links) {
-        const inc = incidentLinks(links, c.id);
+        const inc = incidentLinks(links, cid);
         if (inc.length) {
           h += '<div class="pp-links"><div class="pp-label">Links (' + inc.length + ')</div><ul>'
-            + inc.map(L => '<li>' + linkLabel(L, byId) + '</li>').join('') + '</ul></div>';
+            + inc.map(L => '<li><div>' + linkLabel(L, byId) + '</div>'
+              + (opts.l5 ? l5DefensesHtml(L, latestL5(trail, L.id)) : '') + '</li>').join('') + '</ul></div>';
         }
       }
       h += diagramThumb(c);
       // Q11: subs nested under parent, same block order recursively.
-      const subs = subsByParent[c.id] || [];
+      const subs = subsByParent[cid] || [];
       subs.forEach(s => { h += '<div class="pp-sub">' + conceptBlockInner(s) + '</div>'; });
       h += '</section>';
       return h;
     }
     function conceptBlockInner(c) {
+      const cid = c._cid || c.id;
       // Sub block without re-nesting (subs have no children by lock).
       const isBlue = c.source === 'user_added';
       let h = '<h4 class="pp-ctitle pp-sub-title">↳ ' + esc(c.title) + ' <span class="pp-tag">' + esc(tagFor(c)) + '</span></h4>';
@@ -197,16 +256,16 @@
           + '<div>' + esc(c.explanation_text || '—') + '</div></div>';
       }
       if (opts.words && !isBlue) {
-        const para = latestPassedParaphrase(trail, c.id);
+        const para = latestPassedParaphrase(trail, cid);
         if (para) h += '<div class="pp-words"><div class="pp-label">In your words (last passed)</div><div>' + esc(para) + '</div></div>';
       }
       if (opts.scenarios) {
-        const used = (scenarios || []).filter(s => (s.concept_ids || []).includes(c.id));
+        const used = (scenarios || []).filter(s => (s.concept_ids || []).includes(cid));
         if (used.length) h += '<div class="pp-used"><div class="pp-label">Used in</div><ul>' + used.map(s => '<li>' + esc(scenarioText(s)) + '</li>').join('') + '</ul></div>';
       }
       if (opts.links) {
-        const inc = incidentLinks(links, c.id);
-        if (inc.length) h += '<div class="pp-links"><div class="pp-label">Links</div><ul>' + inc.map(L => '<li>' + linkLabel(L, byId) + '</li>').join('') + '</ul></div>';
+        const inc = incidentLinks(links, cid);
+        if (inc.length) h += '<div class="pp-links"><div class="pp-label">Links</div><ul>' + inc.map(L => '<li><div>' + linkLabel(L, byId) + '</div>' + (opts.l5 ? l5DefensesHtml(L, latestL5(trail, L.id)) : '') + '</li>').join('') + '</ul></div>';
       }
       h += diagramThumb(c);
       return h;
@@ -219,7 +278,6 @@
 
     let html = '';
     html += '<div class="pp-runhead">CogniMap — ' + esc(wsName) + ' — ' + esc(stage) + ' ' + esc(pctLine) + ' — ' + esc(dateStr) + ' — ' + esc(draftTag) + '</div>';
-    html += '<div class="pp-runfoot">Source: ' + esc(fileLbl || wsName) + ' — ' + esc(draftTag) + ' unless done</div>';
     html += '<div class="pp-cover"><h1>CogniMap Study Pack</h1>'
       + '<div class="pp-cover-meta">Workspace: <b>' + esc(wsName) + '</b> · Stage: <b>' + esc(stage) + '</b> (' + esc(phase) + ') · ' + esc(pctLine) + ' · ' + esc(dateStr) + ' · <b>' + esc(draftTag) + '</b></div>'
       + '<div class="pp-cover-meta">Source file: ' + esc(fileLbl || '—') + ' · Concepts: ' + (concepts || []).length + ' · Links: ' + (links || []).length + ' · Scenarios: ' + (scenarios || []).length + '</div>'
@@ -227,15 +285,22 @@
       + '<div class="pp-how">How to use: read Definition, recall In-your-words, then check Used-in + Links. Order follows Bloom: what it is (L1-2) → where it applies (L3) → how it connects (L4-5).</div>'
       + '</div>';
     html += '<h2 class="pp-h2">Concept map</h2>' + mapImgHtml;
-    if (opts.links) {
+    if (opts.links || opts.l5) {
       html += '<div class="pp-adj"><div class="pp-label">All links (' + (links || []).length + ')</div>';
       html += (links || []).length
-        ? '<ol>' + (links || []).map(L => '<li>' + linkLabel(L, byId) + '</li>').join('') + '</ol>'
+        ? '<ol>' + (links || []).map(L => '<li><div>' + linkLabel(L, byId) + '</div>'
+            + (opts.l5 ? l5DefensesHtml(L, latestL5(trail, L.id)) : '') + '</li>').join('') + '</ol>'
         : '<div class="pp-caption">No links yet.</div>';
       html += '</div>';
     }
     html += '<h2 class="pp-h2">Concepts (' + mains.length + ' mains)</h2>';
     html += mains.length ? mains.map(conceptBlock).join('') : '<div class="pp-caption">No concepts confirmed yet — confirm selection in the workspace first.</div>';
+    if (orphanSubs.length || oddKind.length) {
+      html += '<h2 class="pp-h2">Ungrouped concepts (' + (orphanSubs.length + oddKind.length) + ')</h2>'
+        + '<div class="pp-caption">Subs whose parent main was not found — printed here so nothing is skipped.</div>';
+      html += orphanSubs.map(s => '<section class="pp-concept">' + conceptBlockInner(s) + '</section>').join('');
+      html += oddKind.map(s => '<section class="pp-concept">' + conceptBlockInner(s) + '</section>').join('');
+    }
     if (opts.scenarios) {
       html += '<h2 class="pp-h2">Scenarios (' + (scenarios || []).length + ')</h2>';
       html += (scenarios || []).length
@@ -255,6 +320,7 @@
       words: el('ppChkWords') ? el('ppChkWords').checked : true,
       scenarios: el('ppChkScn') ? el('ppChkScn').checked : true,
       links: el('ppChkLinks') ? el('ppChkLinks').checked : true,
+      l5: el('ppChkL5') ? el('ppChkL5').checked : true,
     };
   }
 

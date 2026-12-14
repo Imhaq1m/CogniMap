@@ -15,6 +15,8 @@ S1 (Integration_Tracker): live path is additive only.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import tempfile
@@ -71,6 +73,75 @@ def _with_mode(d: dict, mode: str, reason: str = "") -> dict:
     d.setdefault("expand", list(EXPAND))
     d.setdefault("tier", config.get_llama_tier())
     return d
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(bytes(data)).hexdigest()
+
+
+def _cache_path(sha256: str, tier: str) -> str:
+    safe_tier = (tier or "agentic").strip() or "agentic"
+    return os.path.join(config.parse_cache_root(), f"{sha256}.{safe_tier}.json")
+
+
+def load_cached_parse(pdf_bytes: bytes, tier: str) -> dict | None:
+    """Content-hash lookup: same PDF bytes + tier -> cached parse dict.
+
+    Returns the stored {markdown, figures, pages, file} or None on any
+    miss/corruption. Never raises (cache is best-effort).
+    """
+    try:
+        sha = _sha256_bytes(pdf_bytes)
+        path = _cache_path(sha, tier)
+        if not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        if not isinstance(saved, dict) or not str(saved.get("markdown") or "").strip():
+            return None
+        figs = saved.get("figures")
+        if not isinstance(figs, list):
+            return None
+        pages = saved.get("pages")
+        if not isinstance(pages, list) or not pages:
+            pages = list(range(1, 6))
+        return {
+            "sha256": sha,
+            "markdown": str(saved["markdown"]),
+            "figures": figs,
+            "pages": pages,
+            "file": str(saved.get("file") or ""),
+        }
+    except Exception as e:
+        log.warning("parse cache read skipped: %s", e)
+        return None
+
+
+def save_cached_parse(pdf_bytes: bytes, tier: str, result: dict) -> None:
+    """Persist a successful live parse for future identical uploads."""
+    try:
+        md = str((result or {}).get("markdown") or "").strip()
+        if not md:
+            return
+        sha = _sha256_bytes(pdf_bytes)
+        root = config.parse_cache_root()
+        os.makedirs(root, exist_ok=True)
+        payload = {
+            "sha256": sha,
+            "tier": tier,
+            "file": str((result or {}).get("file") or ""),
+            "markdown": md,
+            "figures": list((result or {}).get("figures") or []),
+            "pages": list((result or {}).get("pages") or []),
+            "bytes_len": len(bytes(pdf_bytes)),
+        }
+        tmp = _cache_path(sha, tier) + ".tmp"
+        final = _cache_path(sha, tier)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp, final)
+    except Exception as e:
+        log.warning("parse cache write skipped: %s", e)
 
 
 def _save_screenshots(figures: list[dict]) -> None:
@@ -284,6 +355,12 @@ def parse_pdf(file: str, pdf_bytes: bytes | None = None) -> dict:
     Live tries tier LLAMA_TIER (default agentic, agentic_plus for complex);
     any failure (no key, no SDK, network, empty result) falls back to the
     frozen stub with mode=stub + fallback_reason. Never raises for demo.
+
+    Token-saving cache (additive): successful live parses are stored by
+    sha256(pdf_bytes)+tier under Build/uploads/.parse_cache/. An identical
+    upload in ANY session/profile hits the cache and skips LlamaParse
+    entirely (returned as mode=live + cached=True — same quality, zero
+    tokens). Corrupt cache entries are ignored.
     """
     label = (file or "seed-demo.pdf").strip() or "seed-demo.pdf"
     tier = config.get_llama_tier()
@@ -293,7 +370,9 @@ def parse_pdf(file: str, pdf_bytes: bytes | None = None) -> dict:
         stub = llamaparse_stub(label)
         reason = f"pdf over {config.MAX_PDF_BYTES} bytes — stub fallback"
         log.warning("parse: %s", reason)
-        return _with_mode(stub, "stub", reason)
+        out = _with_mode(stub, "stub", reason)
+        out["cached"] = False
+        return out
     # Keyless, demo-forced, or label-only (frozen /upload + seed-load path):
     # stub, no SDK import.
     if not config.is_llama_live() or pdf_bytes is None:
@@ -308,7 +387,29 @@ def parse_pdf(file: str, pdf_bytes: bytes | None = None) -> dict:
         stub["tier"] = tier
         stub["mode"] = "stub"
         stub["fallback_reason"] = reason
+        stub["cached"] = False
         return stub
+    # Content-hash cache check BEFORE spending LlamaParse tokens.
+    try:
+        hit = load_cached_parse(bytes(pdf_bytes), tier)
+    except Exception:
+        hit = None
+    if hit:
+        log.info("parse: cache hit sha=%s tier=%s file=%s (0 tokens)",
+                 hit.get("sha256"), tier, label)
+        cached_result = {
+            "file": label,
+            "tier": tier,
+            "images_to_save": list(IMAGES_TO_SAVE),
+            "expand": list(EXPAND),
+            "markdown": hit["markdown"],
+            "figures": hit["figures"],
+            "pages": hit["pages"],
+        }
+        out = _with_mode(cached_result, "live", "")
+        out["cached"] = True
+        out["sha256"] = hit.get("sha256")
+        return out
     # Live attempt.
     try:
         try:
@@ -316,8 +417,15 @@ def parse_pdf(file: str, pdf_bytes: bytes | None = None) -> dict:
         except ImportError:
             live = _live_parse_legacy(bytes(pdf_bytes), label, tier)
         _save_screenshots(live.get("figures") or [])
+        save_cached_parse(bytes(pdf_bytes), tier, live)
         log.info("parse: live ok file=%s tier=%s figs=%d", label, tier, len(live.get("figures") or []))
-        return _with_mode(live, "live", "")
+        out = _with_mode(live, "live", "")
+        out["cached"] = False
+        try:
+            out["sha256"] = _sha256_bytes(bytes(pdf_bytes))
+        except Exception:
+            pass
+        return out
     except Exception as e:
         reason = f"live parse failed, stub fallback: {type(e).__name__}: {str(e)[:200]}"
         log.warning("parse: %s", reason)
@@ -325,6 +433,7 @@ def parse_pdf(file: str, pdf_bytes: bytes | None = None) -> dict:
         stub["tier"] = tier
         stub["mode"] = "stub"
         stub["fallback_reason"] = reason
+        stub["cached"] = False
         return stub
 
 

@@ -50,11 +50,12 @@ def test_workspace_has_print_layer():
     assert 'id="printmodal"' in html
     assert 'id="printPack"' in html
     assert 'print.js' in html
-    for chk in ("ppChkMap", "ppChkWords", "ppChkScn", "ppChkLinks"):
+    for chk in ("ppChkMap", "ppChkWords", "ppChkScn", "ppChkLinks", "ppChkL5"):
         assert chk in html, chk
     assert "CogniMapPrint.init" in html
     # Preview modal copy: toggles + B&W-safe note.
     assert "Map image" in html and "In-your-words" in html
+    assert "Stage 5 defenses" in html
 
 
 def test_print_js_builds_from_existing_endpoints():
@@ -71,6 +72,12 @@ def test_print_js_builds_from_existing_endpoints():
     assert "pending" in js and "verified" in js
     # Dossier order + nesting (Q6/Q11).
     assert "Used in" in js and "pp-sub" in js
+    # Stage 5 defenses: latest probe per link — answers + AI feedback + hints
+    # (same trail record history.js renders), shown in All-links and per-concept.
+    assert "ppChkL5" in js and "why_answer" in js and "fail_answer" in js
+    assert "latestL5" in js and "why_feedback" in js and "fail_feedback" in js
+    assert "why_hint" in js and "fail_hint" in js
+    assert "Why it holds?" in js and "When it fails?" in js
 
 
 def test_print_css_bw_and_repeat_header():
@@ -91,6 +98,36 @@ def test_print_css_bw_and_repeat_header():
     assert "#printPack:empty" in print_block
     assert "100vh" not in print_block
     assert "avoid-page" not in print_block
+    # Overlap guards: no position:fixed in print — fixed runheads paint over
+    # body text on every page and collide into a garbled blank last page.
+    assert "position:fixed" not in print_block.replace(" ", "")
+    assert "pp-runfoot" in print_block  # kept as display:none (single static footer)
+    # Fragmentation guards: long dossier blocks may span pages (no slicing),
+    # small items keep together, titles never orphaned from their body.
+    assert "orphans" in print_block and "widows" in print_block
+    assert ".pp-concept" in print_block and "break-inside:auto" in print_block.replace(" ", "")
+    assert "box-decoration-break:clone" in print_block.replace(" ", "")
+    assert ".pp-l5" in print_block and ".pp-mapimg" in print_block
+    # Pagination fix: titles keep together with body (no lone/cut names),
+    # tall L5/all-links text fragments instead of clipping, tags wrap.
+    nospace = print_block.replace(" ", "")
+    assert ".pp-ctitle" in print_block and "break-inside:avoid" in nospace
+    assert ".pp-adj li" in print_block
+    assert ".pp-l5" in print_block and "overflow-wrap:break-word" in nospace
+
+
+def test_print_title_and_orphan_guards():
+    p = os.path.join(os.path.dirname(__file__), "..", "static", "print.js")
+    js = open(p, encoding="utf-8").read()
+    # Canonical id bridge (id || concept_id) so no concept misses its group.
+    assert "_cid" in js and "concept_id" in js
+    # Orphan-sub fallback: nothing silently dropped from the dossier.
+    assert "orphanSubs" in js and "Ungrouped" in js
+    # Single static footer: no fixed runfoot emitted (it overstruck body text
+    # and the end footer into a garbled blank last page).
+    assert "pp-runfoot" not in js
+    # L5 full record: answers + AI feedback + hints render in print.
+    assert "latestL5" in js and "why_feedback" in js and "fail_hint" in js
 
 
 def test_no_new_print_api_route():

@@ -109,8 +109,34 @@
     }
     el('drawerExpl').innerHTML = h;
     // Blue saved text stays reviewable: prefill the box for edit/review
-    // instead of clearing (M5). Extracted rows start blank each open.
-    el('drawerPara').value = blue ? savedText : '';
+    // (M5). Extracted rows restore the latest L1-2 attempt so a verified
+    // answer stays visible on reopen (editable, re-verify allowed);
+    // never-attempted stays blank, History holds the same latest row.
+    let lastText = '';
+    let lastPay = null;
+    if (!blue) {
+      try {
+        const trail = await api('/api/sessions/' + SID + '/trail' + q());
+        let best = null;
+        for (const t of trail || []) {
+          if ((t.stage || '') !== 'L1-2') continue;
+          if ((t.concept_id || '') !== id) continue;
+          let p = {};
+          try { p = JSON.parse(t.payload || '{}'); } catch (e) { continue; }
+          try {
+            const pi = parseInt(p.iteration || 1, 10) || 1;
+            const ci = parseInt((c.iteration || 1), 10) || 1;
+            if (pi !== ci) continue;
+          } catch (e) { /* iteration optional */ }
+          if (!best || (t.id || 0) > (best.row.id || 0)) best = { row: t, pay: p };
+        }
+        if (best) {
+          lastText = String(best.pay.paraphrase || '');
+          lastPay = best.pay;
+        }
+      } catch (e) { /* prefill optional; history still holds answer */ }
+    }
+    el('drawerPara').value = blue ? savedText : lastText;
     if (lockedMain || stageLocked) {
       // Phase-2 mains: completed/locked, history-only (no Verify, no trail).
       // B3: L3/L4/L5 stages lock Verify the same way (drawer stays for history).
@@ -133,8 +159,23 @@
       el('drawerPara').classList.add('hidden');
       el('verifyBtn').classList.add('hidden');
     } else {
-      el('drawerFb').innerHTML = (blue && savedText)
-        ? `<div class="fb-ok">✓ Saved — reviewable (warning acknowledged, no LLM grade).</div>` : '';
+      if (blue && savedText) {
+        el('drawerFb').innerHTML = `<div class="fb-ok">✓ Saved — reviewable (warning acknowledged, no LLM grade).</div>`;
+      } else if (!blue && lastText) {
+        if (lastPay && lastPay.passed) {
+          const acc = lastPay.accuracy ? `Accuracy: ${esc(lastPay.accuracy)} · Originality: ${esc(lastPay.originality)}` : '';
+          const fb = lastPay.feedback ? esc(lastPay.feedback) : '';
+          el('drawerFb').innerHTML = `<div class="fb-ok">✔ Correct — last passed answer restored (editable, Verify to re-grade).</div>` +
+            (acc ? `<div>${acc}</div>` : '') + (fb ? `<div>${fb}</div>` : '');
+        } else {
+          const fb = lastPay && lastPay.feedback ? esc(lastPay.feedback) : '';
+          const hint = lastPay && lastPay.hint ? `Hint: ${esc(lastPay.hint)}` : '';
+          el('drawerFb').innerHTML = `<div class="fb-bad">Needs work — last attempt restored (edit and Verify again).</div>` +
+            (fb ? `<div>${fb}</div>` : '') + (hint ? `<div class="fb-hint">${hint}</div>` : '');
+        }
+      } else {
+        el('drawerFb').innerHTML = '';
+      }
       el('verifyBtn').disabled = false;
       el('drawerPara').disabled = false;
       el('verifyBtn').onclick = () => verify(c.id);

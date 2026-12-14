@@ -12,12 +12,20 @@
   function q() { return '?user_id=' + encodeURIComponent(UID); }
 
   async function api(path, opts) {
-    const r = await fetch(path, opts);
+    const r = await fetch(path, { cache: 'no-store', ...(opts || {}) });
     const t = await r.text();
     let j = {};
     try { j = JSON.parse(t); } catch (e) { j = { detail: t }; }
     if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
     return j;
+  }
+
+  function paintFiles(files) {
+    el('files').innerHTML = (files && files.length)
+      ? files.map(f =>
+        `<div class="file-row"><span>${esc(f.filename)}</span>` +
+        `<button class="icon-btn" data-rmfile="${esc(f.filename)}" title="remove file">x</button></div>`).join('')
+      : '<p>No file yet.</p>';
   }
 
   async function refreshFiles() {
@@ -29,11 +37,7 @@
       const f = (st.session && st.session.file) || '';
       files = f ? [{ filename: f }] : [];
     }
-    el('files').innerHTML = files.length
-      ? files.map(f =>
-        `<div class="file-row"><span>${esc(f.filename)}</span>` +
-        `<button class="icon-btn" data-rmfile="${esc(f.filename)}" title="remove file">x</button></div>`).join('')
-      : '<p>No file yet.</p>';
+    paintFiles(files);
     // Locks §6 L1-3 read-only: upload/extract live only in steps1-2.
     // Backend 400s post-lock; UI mirrors so Confirm greys them out.
     const locked = !st.session || (st.session.stage || '') !== 'steps1-2';
@@ -59,7 +63,7 @@
           location.reload();
           return;
         }
-        refreshFiles(); refreshState();
+        await refreshFiles(); await refreshState();
       };
     });
     renderGraph(st.counts ? await api('/api/sessions/' + SID + '/concepts' + q()) : []);
@@ -267,13 +271,15 @@
   async function doUpload(label) {
     const name = (label || '').trim() || 'lecture.pdf';
     try {
-      await api('/api/sessions/' + SID + '/upload' + q(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: name }) });
+      const j = await api('/api/sessions/' + SID + '/upload' + q(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: name }) });
+      // Paint from POST response immediately (no extra GET round-trip to go stale).
+      if (j && j.files) paintFiles(j.files);
       clearFileWarn();
     } catch (e) {
       showFileWarn(e.message);
       throw e;
     }
-    refreshFiles(); refreshState();
+    await refreshFiles(); await refreshState();
   }
 
   async function doUploadBytes(fileObj) {
@@ -281,21 +287,27 @@
     // live parse). Falls back to label-only /upload on any failure so the
     // frozen stub path never breaks. session_files stays filename-only.
     const name = (fileObj && fileObj.name) || 'upload.pdf';
+    // Optimistic row: live parse takes seconds — show progress immediately
+    // so the user never thinks the pick was lost (old bug: blank list until
+    // hard refresh).
+    paintFiles([{ filename: name + ' (uploading…)' }]);
+    if (el('selBtn')) el('selBtn').disabled = true;
     try {
       const fd = new FormData();
       fd.append('file', fileObj, name);
-      const r = await fetch('/api/sessions/' + SID + '/upload-pdf' + q(), { method: 'POST', body: fd });
+      const r = await fetch('/api/sessions/' + SID + '/upload-pdf' + q(), { method: 'POST', body: fd, cache: 'no-store' });
       const t = await r.text();
       let j = {};
       try { j = JSON.parse(t); } catch (e) { j = { detail: t }; }
       if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+      if (j && j.files) paintFiles(j.files);
       clearFileWarn();
     } catch (e) {
       // Fallback: label-only frozen route (keyless demo, non-PDF, no multipart).
       await doUpload(name);
       return;
     }
-    refreshFiles(); refreshState();
+    await refreshFiles(); await refreshState();
   }
 
   async function init(userId, sessionId) {
@@ -329,9 +341,20 @@
       try { await doUpload(label); } catch (e) { /* mirrored to sidebar toast */ }
     };
     el('extBtn').onclick = async () => {
+      const btn = el('extBtn'), sel = el('selBtn');
+      const orig = btn.textContent;
+      btn.disabled = true;
+      if (sel) sel.disabled = true;
+      btn.textContent = 'Extracting…';
+      // Progress toast (sidebar always visible pre-Confirm): large decks ride
+      // DeepSeek 24k and take ~15-30s — no more silent dead click.
       try {
         el('warnBox').classList.add('hidden');
         clearFileWarn();
+        try {
+          const fw = el('fileWarn');
+          if (fw) { fw.textContent = 'Extracting concepts… (large decks ~20s)'; fw.classList.remove('hidden'); }
+        } catch (e) { /* toast optional */ }
         const j = await api('/api/sessions/' + SID + '/extract' + q(), { method: 'POST' });
         pending = (j.concepts || []).map(c => ({ ...c, _checked: true }));
         confirmed = false;
@@ -345,9 +368,14 @@
           }
         } catch (e) { /* banner optional */ }
         window.CogniMapShell.openModal('Extracted Concepts');
+        clearFileWarn();
       } catch (err) {
         // Pre-Confirm the modal is closed, so mirror to the sidebar toast.
         showFileWarn(err.message);
+      } finally {
+        btn.textContent = orig;
+        // Re-gate via refresh (files may have changed; lock state too).
+        try { await refreshFiles(); } catch (e) { btn.disabled = false; if (sel) sel.disabled = false; }
       }
     };
     el('modalX').onclick = () => window.CogniMapShell.closeModal();
@@ -406,7 +434,7 @@
         el('lockBox').classList.add('hidden');
         window.CogniMapShell.closeModal();
         const concepts = await api('/api/sessions/' + SID + '/concepts' + q());
-        renderGraph(concepts); refreshFiles(); refreshState();
+        renderGraph(concepts); await refreshFiles(); await refreshState();
         // L1-2 guide (Steps_Details L1-2 §1 + Order Step 3): Remember/Understand
         // modal with Continue immediately after Confirm, before mains-only graph work.
         try { bindL12Guide(); } catch (e) { /* binding optional */ }
@@ -418,7 +446,7 @@
       }
     };
     bindL12Guide();
-    bindTree(); refreshFiles(); refreshState();
+    bindTree(); await refreshFiles(); await refreshState();
   }
 
   window.CogniMapSteps12 = { init };

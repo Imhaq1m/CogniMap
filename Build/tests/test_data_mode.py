@@ -27,7 +27,7 @@ from app.main import app  # noqa: E402
 client = TestClient(app)
 
 _FAKE_KEYS = {
-    "GROQ_API_KEY": "fake-groq",
+    "OPENCODE_API_KEY": "fake-groq",
     "DEEPSEEK_API_KEY": "fake-deepseek",
     "LLAMA_CLOUD_API_KEY": "fake-llama",
 }
@@ -36,6 +36,7 @@ _FAKE_KEYS = {
 def _set_keys(monkeypatch):
     for k, v in _FAKE_KEYS.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.delenv("LLM_MODELS", raising=False)
 
 
 def _clear_keys(monkeypatch):
@@ -51,7 +52,7 @@ def test_auto_default_is_key_detection(monkeypatch):
     assert config.is_demo_forced() is False
     assert config.is_llm_live() is True
     assert config.is_llama_live() is True
-    assert config.llm_status() == {"llm": "live", "llm_model": "qwen/qwen3.8-27b"}
+    assert config.llm_status() == {"llm": "live", "llm_model": "muse-spark-1.3-contributor"}
     monkeypatch.setenv("COGNIMAP_MODE", "banana")
     assert config.get_data_mode() == "auto"
 

@@ -6,8 +6,6 @@ python-multipart==0.0.20
 python-dotenv==1.0.1
 llama-cloud>=2.8
 # S1/S2 live: LlamaParse (agentic tier) + the LLM chain behind env flags.
-# (S2f: Google as default S1; archived S2b) -> GLM (S2b) -> Groq (S2c) ->
-# LM Studio (S2d) -> Groq (S2e), then the archived Gemini + LM Studio paths
-# AND the google-genai dependency were removed entirely (S2f). The chain is
-# Groq qwen/qwen3.8-27b on raw httpx — no extra LLM dependency.
+# The chain is OpenCode Go muse-spark-1.3-contributor (primary) + DeepSeek
+# (backup) on raw httpx — no extra LLM dependency.
 # Keyless CI stays stub (live tests skip, fallback tests force stub).
