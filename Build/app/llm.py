@@ -19,7 +19,7 @@ grounding). Real model implementations MUST repeat the ownership check
 first (see Steps_Locks §8).
 
 S1 live (additive): extract_concepts tries the mixed LLM chain behind env
-flags (S2i: links routed BY MODEL ID — muse-spark-* -> OpenCode Go primary,
+flags (S2j: links routed BY MODEL ID — muse-ember-* -> OpenCode Go primary,
 deepseek-* -> paid DeepSeek backup with thinking disabled; Groq removed
 entirely in S2i and unroutable links raise, falling through to the next link
 or the labelled stub). Keyless stays stub.
@@ -73,7 +73,7 @@ log = logging.getLogger("cognimap.llm")
 SEED_PATH = os.path.join(os.path.dirname(__file__), "seed.json")
 
 # P1 input windows (chars of collapsed markdown, not raw).
-# OpenCode Go Muse Spark has 1M ctx, so the primary link takes up to 100k
+# OpenCode Go Muse Ember 1.1 has 1M ctx, so the primary link takes up to 100k
 # chars; DeepSeek backup stays at 24k (pay-as-you-go).
 P1_OPENCODE_WINDOW = 100000
 P1_DEEPSEEK_WINDOW = 24000
@@ -594,9 +594,10 @@ def _strip_code_fences(text: str) -> str:
     return t
 
 
-# S2i caps: Go primary needs headroom above DeepSeek parity because Muse
-# Spark at user-pinned xhigh reasons heavily (trivial P1: 3513 reasoning +
-# 391 content; real P2: 654 reasoning; content shares max_tokens).
+# S2i caps (carried into S2j): Go primary needs headroom above DeepSeek
+# parity because the Go Muse models at user-pinned xhigh reason heavily
+# (S2i Spark probe: trivial P1 3513 reasoning + 391 content; real P2: 654
+# reasoning; content shares max_tokens).
 # DeepSeek thinks disabled (0 reasoning). P1 12000 covers a full-deck list;
 # P2-P5 2000-6000 keep real verify/grade calls at finish_reason=stop.
 # Costs stay tiny ($0.20/M out).
@@ -625,7 +626,8 @@ DEEPSEEK_MAX_TOKENS_PROBE = 400      # P5 (S5-G4: two verdicts + two short
 # model with thinking already off server-side.
 DEEPSEEK_THINKING_OFF = {"thinking": {"type": "disabled"}}
 
-# S2i reasoning (probed live 2026-11-26): Muse Spark reasons even at the
+# S2i reasoning (probed live 2026-11-26 on Spark; Ember 1.1 re-probed live
+# 2026-12-17 on the same knob, HTTP 200): the Go Muse models reason even at the
 # lowest setting (~117 reasoning tokens on a trivial probe vs 198 at
 # default, 264 at xhigh; content shares max_tokens, overflow -> null content
 # + finish_reason=length -> empty-response fallthrough). Chat-completions
@@ -737,7 +739,7 @@ def _openai_compatible_generate(
 
 def _opencode_generate(model: str, system: str, user: str, api_key: str, timeout_s: int,
                        json_mode: bool = True, max_tokens: int | None = None) -> str:
-    """One OpenCode Go call (S2i primary; Muse Spark 1.3 Contributor).
+    """One OpenCode Go call (S2j primary; Muse Ember 1.1).
 
     Same shared transport as DeepSeek. Go requires a stable
     x-opencode-session header (routing + prompt caching) and a real
@@ -790,11 +792,12 @@ def _deepseek_generate(model: str, system: str, user: str, api_key: str,
 
 def _llm_generate(model: str, system: str, user: str, api_key: str, timeout_s: int,
                   json_mode: bool = True, max_tokens: int | None = None) -> str:
-    """Router for every live chain link (S2i Go-primary chain).
+    """Router for every live chain link (S2j Go-primary chain).
 
-    Links are routed BY MODEL ID: muse-spark-* -> _opencode_generate
-    (subscription primary, 1M ctx), deepseek-* -> _deepseek_generate (paid
-    backup, thinking off). Unroutable ids raise -> the chain advances to the
+    Links are routed BY MODEL ID: muse-ember-* -> _opencode_generate
+    (subscription primary, 1M ctx; legacy muse-spark-* also routes here),
+    deepseek-* -> _deepseek_generate (paid backup, thinking off).
+    Unroutable ids raise -> the chain advances to the
     next link and, after all fail, the labelled stub answers (never 502).
     """
     provider = config.model_provider(model)

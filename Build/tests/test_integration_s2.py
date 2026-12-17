@@ -133,7 +133,7 @@ def test_grounded_prompt_uses_resolved_fields(monkeypatch):
     st = llm.evaluate_paraphrase_with_status(
         sid, "m1", "MY-STUDENT-WORDS", user_id=u["id"]
     )
-    assert st["mode"] == "live" and st["model"] == "muse-spark-1.3-contributor"
+    assert st["mode"] == "live" and st["model"] == "muse-ember-1.1"
     assert st["evaluation"]["passed"] is True
     assert seen["system"] == llm.P2_SYSTEM
     assert "STORED-EXPLANATION" in seen["user"]
@@ -402,7 +402,7 @@ def test_live_style_seed_100_mocked_triggers_l3(monkeypatch):
         if c.get("source") == "user_added":
             assert v["mode"] == "bypass"
         else:
-            assert v["mode"] == "live" and v["model"] == "muse-spark-1.3-contributor"
+            assert v["mode"] == "live" and v["model"] == "muse-ember-1.1"
     last = out[-1]
     assert last["l3_ready"] is True
     assert last["progress"]["pct"] == 100

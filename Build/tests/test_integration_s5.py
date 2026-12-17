@@ -313,7 +313,7 @@ def test_s5_caps():
     assert llm._max_tokens(shape="p3") == llm.DEEPSEEK_MAX_TOKENS_SCENARIO == 350
     assert llm._max_tokens(extract=True) == llm.DEEPSEEK_MAX_TOKENS_EXTRACT == 2000
     assert llm._max_tokens() == llm.DEEPSEEK_MAX_TOKENS == 200  # legacy flag intact
-    assert llm._max_tokens_for_model("p5", "muse-spark-1.3-contributor") == 6000
+    assert llm._max_tokens_for_model("p5", "muse-ember-1.1") == 6000
 
 
 # ---- keyless: frozen stub labels + no leak ----
@@ -355,12 +355,12 @@ def test_l5_probe_live_one_call_both_sides(monkeypatch):
     lid = probe_needed(s, u["id"])
     j = submit_probe(s, u["id"], lid)
     # Labels name the actually-served (first keyed) link.
-    assert j["mode"] == "live" and j["model"] == "muse-spark-1.3-contributor"
+    assert j["mode"] == "live" and j["model"] == "muse-ember-1.1"
     assert "fallback_reason" not in j and "warning" not in j
     # ONE P5 call: object mode at the p5 cap, owned lanes only.
     assert len(calls) == 1
     c = calls[0]
-    assert c["model"] == "muse-spark-1.3-contributor"
+    assert c["model"] == "muse-ember-1.1"
     assert c["system"] == llm.P5_SYSTEM
     assert c["kwargs"].get("json_mode") is True
     assert c["kwargs"].get("max_tokens") == llm.OPENCODE_MAX_TOKENS_PROBE
@@ -472,7 +472,7 @@ def test_l5_probe_chain_advance_groq_429_to_deepseek(monkeypatch):
 
     def flaky(model, system, user, *a, **k):
         calls.append(model)
-        if model == "muse-spark-1.3-contributor":
+        if model == "muse-ember-1.1":
             raise RuntimeError("HTTP 429 quota exceeded")
         return _probe_json(user)
 
@@ -482,7 +482,7 @@ def test_l5_probe_chain_advance_groq_429_to_deepseek(monkeypatch):
     # The stumble never reaches a stub while the paid link is keyed.
     assert j["mode"] == "live" and j["model"] == "deepseek-flash"
     assert "fallback_reason" not in j
-    assert calls == ["muse-spark-1.3-contributor", "deepseek-flash"]
+    assert calls == ["muse-ember-1.1", "deepseek-flash"]
 
 
 def test_l5_probe_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
@@ -502,10 +502,10 @@ def test_l5_probe_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
     assert "fallback_reason" not in j
     reason = next(r.getMessage() for r in caplog.records
                   if "l5 probe: mode=stub reason=" in r.getMessage())
-    assert "muse-spark-1.3-contributor: RuntimeError" in reason
+    assert "muse-ember-1.1: RuntimeError" in reason
     assert "unkeyed links skipped: deepseek-flash" in reason
     # One attempt per link; the unkeyed link was skipped, not attempted.
-    assert [c["model"] for c in calls] == ["muse-spark-1.3-contributor"]
+    assert [c["model"] for c in calls] == ["muse-ember-1.1"]
 
 
 # ---- S5-G2: locked-side lanes + frozen pass; S5-G7a: rules ----
@@ -671,7 +671,7 @@ def test_l5_mocked_live_full_run_seed_phase1(monkeypatch):
     for _ in range(6):
         lid = probe_needed(s, u["id"])
         j = submit_probe(s, u["id"], lid)
-        assert j["mode"] == "live" and j["model"] == "muse-spark-1.3-contributor"
+        assert j["mode"] == "live" and j["model"] == "muse-ember-1.1"
         if j["phase2_ready"]:
             phase2_seen = True
     assert phase2_seen

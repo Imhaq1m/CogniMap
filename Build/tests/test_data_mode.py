@@ -52,7 +52,7 @@ def test_auto_default_is_key_detection(monkeypatch):
     assert config.is_demo_forced() is False
     assert config.is_llm_live() is True
     assert config.is_llama_live() is True
-    assert config.llm_status() == {"llm": "live", "llm_model": "muse-spark-1.3-contributor"}
+    assert config.llm_status() == {"llm": "live", "llm_model": "muse-ember-1.1"}
     monkeypatch.setenv("COGNIMAP_MODE", "banana")
     assert config.get_data_mode() == "auto"
 

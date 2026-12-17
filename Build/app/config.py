@@ -39,23 +39,29 @@ order).
 
 S2i (2026-11-26): Groq REMOVED entirely per user instruction ("Remove qwen
 entirely") — qwen/* ids and GROQ_* env are unroutable stale, same treatment
-as S2c/S2f. New chain (primary -> backup): muse-spark-1.3-contributor
+as S2c/S2f. Chain then (primary -> backup): muse-spark-1.3-contributor
 (OpenCode Go, https://opencode.ai/inference/go/openai/v1/chat/completions,
 Bearer OPENCODE_API_KEY, x-opencode-session + custom User-Agent required) ->
-deepseek-flash (paid backup, thinking off). Spark native API is
-openai-responses but Console translates every text model across APIs, so the
-shared chat-completions transport works unchanged (content-only read, json
-object mode for P2-P5, list mode for P1). Contributor tier trains on prompts
-(Not ZDR) — enable "Allow paid endpoints that train" in Console Privacy.
+deepseek-flash (paid backup, thinking off).
 
-Env names locked (Integration_Tracker; S2f purge -> S2g/S2g+ -> S2h chain -> S2i Go primary):
+S2j (2026-12-17): muse-spark-1.3-contributor DEPRECATED upstream — the Go
+endpoint now returns HTTP 410 ModelDeprecated for it (replacement:
+muse-ember-1.1). Primary is therefore muse-ember-1.1 (OpenCode Go, same
+endpoint/headers/transport; probed live 2026-12-17, HTTP 200 on the shared
+chat-completions shape) -> deepseek-flash backup unchanged. Console
+translates every text model across APIs, so the shared transport works
+unchanged (content-only read, json object mode for P2-P5, list mode for P1).
+The Go catalog lists muse-ember-1.1 with training=False (the old Spark
+Contributor tier trained on prompts, hence its Privacy toggle).
+
+Env names locked (Integration_Tracker; S2f purge -> S2g/S2g+ -> S2h chain -> S2i/S2j Go primary):
   LLAMA_CLOUD_API_KEY
   OPENCODE_API_KEY
   OPENCODE_BASE_URL (default https://opencode.ai/inference/go/openai/v1)
   OPENCODE_SESSION_ID (default cognimap-live-v1, stable x-opencode-session)
   DEEPSEEK_API_KEY
   DEEPSEEK_BASE_URL (default https://api.deepseek.com)
-  LLM_MODELS=mixed chain (default muse-spark-1.3-contributor,deepseek-flash; Go primary)
+  LLM_MODELS=mixed chain (default muse-ember-1.1,deepseek-flash; Go primary)
   LLAMA_TIER (agentic|agentic_plus, default agentic)
   COGNIMAP_MODE (demo|auto, default auto — grill 2026-10-29: `demo`
     forces the stub engine even when keys are present, so the supervisor
@@ -84,7 +90,7 @@ except Exception:
     # os.environ still works without it so keyless CI stays green.
     pass
 
-DEFAULT_OPENCODE_MODELS = ["muse-spark-1.3-contributor"]
+DEFAULT_OPENCODE_MODELS = ["muse-ember-1.1"]
 DEFAULT_DEEPSEEK_MODELS = ["deepseek-flash"]
 # S2i: Go primary -> DeepSeek backup. The chain order IS the routing policy.
 DEFAULT_LLM_MODELS = DEFAULT_OPENCODE_MODELS + DEFAULT_DEEPSEEK_MODELS
@@ -97,18 +103,21 @@ _STALE_ID_PREFIXES = ("gemini", "glm", "google/gemma", "nvidia-nemotron",
 
 
 def model_provider(model: str) -> str | None:
-    """Chain link id -> provider name (S2i Go-primary chain).
+    """Chain link id -> provider name (S2j Go-primary chain).
 
-    muse-spark-* ids run on OpenCode Go (subscription, 1M ctx); deepseek-*
-    ids run on DeepSeek (pay-as-you-go backup) EXCEPT the opaque deepseek-chat
-    alias — S2g+ pinned deepseek-flash and the router enforces the pin by id.
+    muse-ember-* ids run on OpenCode Go (subscription, 1M ctx); legacy
+    muse-spark-* ids stay routable to Go so a stale env value still attempts
+    the Go link (upstream 410 ModelDeprecated since S2j) and then advances
+    the chain instead of going unroutable. deepseek-* ids run on DeepSeek
+    (pay-as-you-go backup) EXCEPT the opaque deepseek-chat alias — S2g+
+    pinned deepseek-flash and the router enforces the pin by id.
     Removed qwen/groq ids return None. Unknown/unroutable ids return None —
     the provider dispatcher raises and the chain advances.
     """
     mid = (model or "").strip().lower()
     if mid == "deepseek-chat":
         return None
-    if mid.startswith("muse-spark-"):
+    if mid.startswith(("muse-ember-", "muse-spark-")):
         return "opencode"
     if mid.startswith("deepseek-"):
         return "deepseek"

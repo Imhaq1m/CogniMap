@@ -3,7 +3,7 @@
 Keyless CI stays green: nothing here touches the network — the OpenAI-
 compatible transport (both providers share it) is faked at httpx.Client and
 chain tests monkeypatch the wrappers. Covers (S2i): the Go-primary mixed
-default chain, per-link routing BY MODEL ID (muse-spark-* -> opencode;
+default chain, per-link routing BY MODEL ID (muse-ember-* -> opencode;
 deepseek-* -> DeepSeek; anything else raises -> chain advances), key gating
 per link, request shapes + content-only reading + json_mode flag, primary
 429 fall-through to the backup live link, HTTP/empty failures -> labelled
@@ -53,7 +53,7 @@ def main_row(cid="m1"):
     }
 
 
-PRIMARY = "muse-spark-1.3-contributor"
+PRIMARY = "muse-ember-1.1"
 BACKUP = "deepseek-flash"
 
 
@@ -160,6 +160,8 @@ def test_default_chain_go_primary_p2_and_p1_share_one_order(monkeypatch):
 
 def test_model_provider_resolution(monkeypatch):
     assert config.model_provider(PRIMARY) == "opencode"
+    assert config.model_provider("Muse-Ember-1.1") == "opencode"
+    # Legacy Spark ids stay routable to Go (upstream 410 -> chain advances).
     assert config.model_provider("Muse-Spark-1.2-Contributor") == "opencode"
     assert config.model_provider("deepseek-flash") == "deepseek"
     assert config.model_provider("deepseek-v4-pro") == "deepseek"
