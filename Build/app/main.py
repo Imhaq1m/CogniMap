@@ -1574,11 +1574,11 @@ def api_l4_finish(session_id: str, user_id: int | None = None):
         names = {u.get("id"): u.get("name") for u in store.list_users()}
         if names.get(s.get("user_id")) == _PRESENT_USER and (s.get("name") or "") == "Live Demo":
             links = store.list_links(session_id)
-            has_pre = any(L.get("a_id") == "m_eda" and L.get("b_id") == "m_perf" for L in links)
-            has_live = any(L.get("a_id") == "m_sup" and L.get("b_id") == "m_perf" for L in links)
+            has_pre = any(L.get("a_id") == "m_ict" and L.get("b_id") == "m_ethics" for L in links)
+            has_live = any(L.get("a_id") == "m_islam" and L.get("b_id") == "m_ethics" for L in links)
             if has_pre and has_live and (s.get("stage") or "") == "L5":
                 con = store.connect()
-                con.execute("UPDATE links SET bright = 1 WHERE session_id = ? AND a_id = 'm_eda' AND b_id = 'm_perf'", (session_id,))
+                con.execute("UPDATE links SET bright = 1 WHERE session_id = ? AND a_id = 'm_ict' AND b_id = 'm_ethics'", (session_id,))
                 con.commit()
                 con.close()
     except Exception:
@@ -1730,16 +1730,16 @@ def api_present_jump(session_id: str, payload: PresentJumpIn, user_id: int | Non
         except Exception:
             n = None
         # Live Demo spotlight: L5 should demo only the live-drawn applied-in
-        # link. Pre-link m_eda->m_perf stays bright so only applied-in is dimmed.
+        # link. Pre-link m_ict->m_ethics stays bright so only applied-in is dimmed.
         try:
             s = store.get_session(session_id) or {}
             if (s.get("name") or "") == "Live Demo":
                 links = store.list_links(session_id)
-                has_pre = any(L.get("a_id") == "m_eda" and L.get("b_id") == "m_perf" for L in links)
-                has_live = any(L.get("a_id") == "m_sup" and L.get("b_id") == "m_perf" for L in links)
+                has_pre = any(L.get("a_id") == "m_ict" and L.get("b_id") == "m_ethics" for L in links)
+                has_live = any(L.get("a_id") == "m_islam" and L.get("b_id") == "m_ethics" for L in links)
                 if has_pre and has_live:
                     con = store.connect()
-                    con.execute("UPDATE links SET bright = 1 WHERE session_id = ? AND a_id = 'm_eda' AND b_id = 'm_perf'", (session_id,))
+                    con.execute("UPDATE links SET bright = 1 WHERE session_id = ? AND a_id = 'm_ict' AND b_id = 'm_ethics'", (session_id,))
                     con.commit()
                     con.close()
         except Exception:
@@ -1763,8 +1763,8 @@ def api_present_reset(session_id: str, user_id: int | None = None):
     """Presentation-only reset of Live Demo to its default snapshot.
 
     Restores open at steps1-2 (empty Materials look via node gate), DB keeps
-    L1-2 2/3 passed (m_perf, m_eda), m_sup open, single pre-link
-    m_eda -leads to-> m_perf hidden until L4, no scenarios.
+    L1-2 2/3 passed (m_ethics, m_ict), m_islam open, single pre-link
+    m_ict -leads to-> m_ethics hidden until L4, no scenarios.
     Finished Session is view-only (just re-pins stage done).
     """
     s = _require_presentation(session_id, user_id)
@@ -1783,31 +1783,31 @@ def api_present_reset(session_id: str, user_id: int | None = None):
         # Confirm writes concepts (INSERT OR REPLACE) — a test Confirm with
         # live output adds junk rows (c1-... etc) that would corrupt l12
         # total 3->N and L3 pool. Reset prunes back to the frozen 3 mains.
-        con.execute("DELETE FROM concepts WHERE session_id = ? AND id NOT IN ('m_eda','m_perf','m_sup')", (session_id,))
-        con.execute("DELETE FROM trail WHERE session_id = ? AND concept_id IS NOT NULL AND concept_id NOT IN ('m_eda','m_perf','m_sup')", (session_id,))
-        con.execute("DELETE FROM links WHERE session_id = ? AND NOT (a_id = 'm_eda' AND b_id = 'm_perf')", (session_id,))
-        con.execute("DELETE FROM trail WHERE session_id = ? AND concept_id = 'm_sup' AND stage = 'L1-2'", (session_id,))
+        con.execute("DELETE FROM concepts WHERE session_id = ? AND id NOT IN ('m_ict','m_ethics','m_islam')", (session_id,))
+        con.execute("DELETE FROM trail WHERE session_id = ? AND concept_id IS NOT NULL AND concept_id NOT IN ('m_ict','m_ethics','m_islam')", (session_id,))
+        con.execute("DELETE FROM links WHERE session_id = ? AND NOT (a_id = 'm_ict' AND b_id = 'm_ethics')", (session_id,))
+        con.execute("DELETE FROM trail WHERE session_id = ? AND concept_id = 'm_islam' AND stage = 'L1-2'", (session_id,))
         con.execute("UPDATE links SET bright = 1 WHERE session_id = ?", (session_id,))
         con.execute("UPDATE sessions SET phase = 'phase1', l5_n = NULL, l5_phase = '' WHERE id = ?", (session_id,))
         con.commit()
         con.close()
     except Exception as e:
         raise HTTPException(400, str(e))
-    if not [L for L in store.list_links(session_id) if L.get("a_id") == "m_eda" and L.get("b_id") == "m_perf"]:
+    if not [L for L in store.list_links(session_id) if L.get("a_id") == "m_ict" and L.get("b_id") == "m_ethics"]:
         store.set_stage(session_id, "L4")
         try:
-            store.create_link(session_id, "m_eda", "m_perf", "leads to", user_id=uid, is_preset=True)
+            store.create_link(session_id, "m_ict", "m_ethics", "leads to", user_id=uid, is_preset=True)
         except (ValueError, KeyError):
             pass
         store.set_stage(session_id, "steps1-2")
     st = store.l12_status(session_id)
-    if "m_perf" not in st.get("completed_ids", []):
-        store.record_l12_attempt(session_id, uid, "m_perf",
-            "We hold out part of the data, train on the rest, then check predictions against the known answers to score accuracy.",
+    if "m_ethics" not in st.get("completed_ids", []):
+        store.record_l12_attempt(session_id, uid, "m_ethics",
+            "When technology creates a dilemma, ethical computing means choosing right over wrong on principle, weighing benefits against harm to people.",
             True, "Accurate", "Own words", "Nice work.", "")
-    if "m_eda" not in st.get("completed_ids", []):
-        store.record_l12_attempt(session_id, uid, "m_eda",
-            "Before modeling I sum up the columns and draw plots to see spreads, odd values and patterns that shape the problem.",
+    if "m_ict" not in st.get("completed_ids", []):
+        store.record_l12_attempt(session_id, uid, "m_ict",
+            "ICT touches almost everything in life; the benefits are clear, but its negative effects are what we must solve.",
             True, "Accurate", "Own words", "Good paraphrase.", "")
     return {"stage": "steps1-2", "reset": True, "status": store.l12_status(session_id)}
 
