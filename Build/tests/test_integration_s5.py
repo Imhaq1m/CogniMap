@@ -19,8 +19,8 @@ test_provider_swap.py. Covers the S5 grill ledger (S5-G1..G7):
 - S5-G3: verdicts structural (missing verdict -> chain advance), the rest
   coerces stay-live (string verdicts fail closed, generic feedbacks/
   nudges, pass hint empty, fail hint echoing a ground replaced);
-- keyless labels + no leak, whole-chain failure -> lenient labelled stub
-  (never 502), unkeyed-link skip in fallback_reason, model labels per
+- keyless labels + no leak, whole-chain failure -> mode=unavailable
+  fail-closed (route 503, no pass), unkeyed-link skip in fallback_reason, model labels per
   actually-served link, live fail stays live;
 - DONE gate: seed 100% triggers Phase2 with or without keys (keyless run +
   mocked-live run), trail one row per attempt with both answers.
@@ -51,7 +51,7 @@ def mk_user(prefix="s5"):
     return store.get_or_create_user(f"{prefix}-{uuid.uuid4().hex[:6]}")
 
 
-def mk_session(uid, file="seed-demo.pdf"):
+def mk_session(uid, file="document.pdf"):
     return store.create_session(uid, file)
 
 
@@ -485,7 +485,7 @@ def test_l5_probe_chain_advance_groq_429_to_deepseek(monkeypatch):
     assert calls == ["muse-ember-1.1", "deepseek-flash"]
 
 
-def test_l5_probe_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
+def test_l5_probe_all_fail_unavailable_503_and_unkeyed_skip(monkeypatch, caplog):
     u = mk_user("proStub")
     s = mk_session(u["id"])
     start_l5(s["id"], u["id"], [main_row("m0"), main_row("m1")])
@@ -493,15 +493,22 @@ def test_l5_probe_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
     calls: list[dict] = []
     monkeypatch.setattr(llm, "_llm_generate", failing_fake(calls))
     lid = probe_needed(s, u["id"])
-    j = submit_probe(s, u["id"], lid)
-    # Both sides dead -> lenient stub lanes answer; demo keeps moving.
-    assert j["mode"] == "stub" and j["model"] == "stub"
-    assert "Demo mode (stubbed)" in j["warning"]
-    assert j["why_passed"] is True and j["fail_passed"] is True
-    assert "(stub-grounded)" in j["why_feedback"]
-    assert "fallback_reason" not in j
-    reason = next(r.getMessage() for r in caplog.records
-                  if "l5 probe: mode=stub reason=" in r.getMessage())
+    trail_before = [t for t in store.list_trail(s["id"]) if t["stage"] == "L5"]
+    r = client.post(f"/api/sessions/{s['id']}/l5/probe",
+                    params={"user_id": u["id"]},
+                    json={"link_id": lid, "why_answer": "why answer",
+                          "fail_answer": "fail answer"})
+    # Attempted chain dead -> fail closed: exact message, no pass recorded,
+    # link stays dim (no stub pass as a backup).
+    assert r.status_code == 503
+    assert r.json()["detail"] == llm.AI_DOWN_MESSAGE
+    assert "fallback_reason" not in r.json()
+    link = next(L for L in store.list_links(s["id"]) if L["id"] == lid)
+    assert not link["bright"] and not link["why_passed"] and not link["fail_passed"]
+    assert store.l5_status(s["id"])["bright"] == 0
+    assert [t for t in store.list_trail(s["id"]) if t["stage"] == "L5"] == trail_before
+    reason = next(rec.getMessage() for rec in caplog.records
+                  if "l5 probe: mode=unavailable reason=" in rec.getMessage())
     assert "muse-ember-1.1: RuntimeError" in reason
     assert "unkeyed links skipped: deepseek-flash" in reason
     # One attempt per link; the unkeyed link was skipped, not attempted.
@@ -637,11 +644,11 @@ def test_l5_with_status_ownership_and_keyerror():
 
 # ---- full runs (DONE gate, S5-G7) ----
 
-def test_l5_keyless_full_run_seed_phase1_phase2_ready():
+def test_l5_keyless_full_run_phase1_phase2_ready():
     u = mk_user("runK")
     s = mk_session(u["id"])
-    mains = [c for c in llm.load_seed_concepts() if c.get("kind") == "main"]
-    start_l5(s["id"], u["id"], mains)  # 6 mains incl. blue c6 -> 6 links
+    mains = [main_row(f"m{i}") for i in range(1, 6)] + [blue_row("b1")]
+    start_l5(s["id"], u["id"], mains)  # 6 mains incl. blue b1 -> 6 links
     sid = s["id"]
     st = store.l5_status(sid)
     assert st["n"] == 6 and not st["complete"]
@@ -657,11 +664,11 @@ def test_l5_keyless_full_run_seed_phase1_phase2_ready():
     assert len(rows) == 6  # one row per (link) attempt at 6/6
 
 
-def test_l5_mocked_live_full_run_seed_phase1(monkeypatch):
+def test_l5_mocked_live_full_run_phase1(monkeypatch):
     u = mk_user("runL")
     s = mk_session(u["id"])
-    mains = [c for c in llm.load_seed_concepts() if c.get("kind") == "main"]
-    start_l5(s["id"], u["id"], mains)  # 6 mains incl. blue c6
+    mains = [main_row(f"m{i}") for i in range(1, 6)] + [blue_row("b1")]
+    start_l5(s["id"], u["id"], mains)  # 6 mains incl. blue b1
     sid = s["id"]
     force_live(monkeypatch)
     calls: list[dict] = []
@@ -679,7 +686,7 @@ def test_l5_mocked_live_full_run_seed_phase1(monkeypatch):
     assert store.get_session(sid)["stage"] == "Phase2"
     p5_calls = [c for c in calls if c["system"] == llm.P5_SYSTEM]
     assert len(p5_calls) == 6  # ONE call per link, no retries, no batching
-    # Blue c6 INVOLVED links graded with the user text as ground (S5-G1).
+    # Blue b1 INVOLVED links graded with the user text as ground (S5-G1).
     assert any("[BLUE: user_added" in c["user"] for c in p5_calls)
     # Trail: one row per attempt; blue-involved feedbacks carry the enforced
     # prefix exactly once.

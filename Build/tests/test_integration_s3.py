@@ -14,8 +14,8 @@ test_provider_swap.py. Covers the S3 grill ledger (G1-G8):
   saved explanation, "user-defined — plausibility check, not doc-cited"
   prefix enforced app-side exactly once, no page citations);
 - mode=rules for pure rule-based submits, live fail stays live, whole-chain
-  failure -> lenient labelled stub (never 502), unkeyed-link skip in
-  fallback_reason, model labels per actually-served link;
+  failure -> mode=unavailable fail-closed (route 503, no pass/persistence),
+  unkeyed-link skip in fallback_reason, model labels per actually-served link;
 - strict clear math + lock-passed retry (locked rows never re-graded),
   keyless seed clears in ceil(n/3), Phase-2 full run with mains background;
 - ownership + stage gates; live skipif smoke when real keys exist.
@@ -53,7 +53,7 @@ def mk_user(prefix="s3"):
     return store.get_or_create_user(f"{prefix}-{uuid.uuid4().hex[:6]}")
 
 
-def mk_session(uid, file="seed-demo.pdf"):
+def mk_session(uid, file="document.pdf"):
     return store.create_session(uid, file)
 
 
@@ -435,24 +435,25 @@ def test_l3_generate_chain_advance_primary_429_to_deepseek(monkeypatch):
     assert calls == ["muse-ember-1.1", "deepseek-flash"]
 
 
-def test_l3_generate_all_fail_stub_and_unkeyed_skip(monkeypatch, caplog):
+def test_l3_generate_all_fail_unavailable_503_and_unkeyed_skip(monkeypatch, caplog):
     u = mk_user("genStub")
     s = mk_session(u["id"])
     start_l3(s["id"], u["id"], [main_row("c1")])
     force_live(monkeypatch)  # only the free link keyed
     calls: list[dict] = []
     monkeypatch.setattr(llm, "_llm_generate", failing_fake(calls))
-    g = client.post(f"/api/sessions/{s['id']}/l3/generate",
-                    params={"user_id": u["id"]}).json()
-    assert g["mode"] == "stub" and g["model"] == "stub"
-    assert "Demo mode (stubbed)" in g["warning"]
-    assert g["text"].startswith("stub scenario covering: c1")
-    assert g["progress"]["total"] == 1
-    # fallback_reason travels to NOBODY (S7): mode/model/warning only; the
-    # reason is a server-side log line with no vendor keys.
-    assert "fallback_reason" not in g
-    reason = next(r.getMessage() for r in caplog.records
-                  if "l3 generate: mode=stub reason=" in r.getMessage())
+    r = client.post(f"/api/sessions/{s['id']}/l3/generate",
+                    params={"user_id": u["id"]})
+    # Total outage: fail closed — exact message, NO scenario row persisted.
+    assert r.status_code == 503
+    assert r.json()["detail"] == llm.AI_DOWN_MESSAGE
+    assert store.list_scenarios(s["id"]) == []
+    assert store.l3_status(s["id"])["cleared"] == 0
+    # fallback_reason travels to NOBODY (S7): only the user message leaves;
+    # the reason is a server-side log line with no vendor keys.
+    assert "fallback_reason" not in r.json()
+    reason = next(rec.getMessage() for rec in caplog.records
+                  if "l3 generate: mode=unavailable reason=" in rec.getMessage())
     assert "muse-ember-1.1: RuntimeError" in reason
     # One attempt per link; the unkeyed link was skipped, not attempted.
     assert [c["model"] for c in calls] == ["muse-ember-1.1"]
@@ -681,34 +682,35 @@ def test_l3_submit_live_fail_stays_live(monkeypatch):
     assert st["cleared"] == 0 and st["pct"] == 0  # failed attempts never advance
 
 
-def test_l3_submit_chain_dead_lenient_stub_clears(monkeypatch, caplog):
+def test_l3_submit_chain_dead_unavailable_503_no_pass(monkeypatch, caplog):
     u = mk_user("subD")
     s = mk_session(u["id"])
     start_l3(s["id"], u["id"], [main_row("c1"), main_row("c2")])
-    force_live(monkeypatch)
+    g = _gen_first(s, u["id"])  # keyless here: stub scenario persists (200)
+    assert g["mode"] == "stub"
+    force_live(monkeypatch)  # now live-mode, only the free link keyed
     calls: list[dict] = []
     monkeypatch.setattr(llm, "_llm_generate", failing_fake(calls))
-    g = _gen_first(s, u["id"])  # generate also stubbed + labelled
-    assert g["mode"] == "stub"
-    calls.clear()
-    j = client.post(f"/api/sessions/{s['id']}/l3/submit",
+    trail_before = [t for t in store.list_trail(s["id"]) if t["stage"] == "L3"]
+    r = client.post(f"/api/sessions/{s['id']}/l3/submit",
                     params={"user_id": u["id"]},
                     json={"scenario_id": g["id"], "selections": [
                         {"concept_id": "c1", "justification": "why one"},
                         {"concept_id": "c2", "justification": "why two"},
-                    ]}).json()
-    # Both links dead -> lenient stub lanes answer; demo keeps moving (D).
-    assert j["mode"] == "stub" and j["model"] == "stub"
-    assert "Demo mode (stubbed)" in j["warning"]
-    assert "fallback_reason" not in j  # reason never travels (S7)
-    by = {r["concept_id"]: r for r in j["results"]}
-    assert by["c1"]["passed"] is True and by["c2"]["passed"] is True
-    assert j["scenario_cleared"] is True  # ceil math intact via the stub
-    assert store.l3_status(s["id"])["cleared"] == 1
-    reason = next(r.getMessage() for r in caplog.records
-                  if "l3 submit: mode=stub reason=" in r.getMessage())
+                    ]})
+    # Attempted chain dead -> fail closed: exact message, nothing recorded,
+    # nothing locked, scenario NOT cleared (no stub pass as a backup).
+    assert r.status_code == 503
+    assert r.json()["detail"] == llm.AI_DOWN_MESSAGE
+    assert "fallback_reason" not in r.json()  # reason never travels (S7)
+    assert store.l3_status(s["id"])["cleared"] == 0
+    assert store.scenario_passed_ids(s["id"], g["id"]) == []
+    assert [t for t in store.list_trail(s["id"]) if t["stage"] == "L3"] == trail_before
+    reason = next(rec.getMessage() for rec in caplog.records
+                  if "l3 submit: mode=unavailable reason=" in rec.getMessage())
     assert "muse-ember-1.1: RuntimeError" in reason
     assert "unkeyed links skipped: deepseek-flash" in reason
+    assert [c["model"] for c in calls] == ["muse-ember-1.1"]
 
 
 def test_l3_lock_passed_retry_live_locked_never_regraded(monkeypatch):
@@ -752,11 +754,11 @@ def test_l3_lock_passed_retry_live_locked_never_regraded(monkeypatch):
 
 # ---- full runs (DONE gate) ----
 
-def test_l3_mocked_live_full_run_seed_phase1(monkeypatch):
+def test_l3_mocked_live_full_run_phase1(monkeypatch):
     u = mk_user("runL")
     s = mk_session(u["id"])
-    mains = [c for c in llm.load_seed_concepts() if c.get("kind") == "main"]
-    ids = start_l3(s["id"], u["id"], mains)  # 6 mains incl. blue c6
+    mains = [main_row(f"m{i}") for i in range(1, 6)] + [blue_row("b1")]
+    ids = start_l3(s["id"], u["id"], mains)  # 6 mains incl. blue b1
     force_live(monkeypatch)
     calls: list[dict] = []
     monkeypatch.setattr(llm, "_llm_generate", obeying_fake(calls))
@@ -781,14 +783,14 @@ def test_l3_mocked_live_full_run_seed_phase1(monkeypatch):
     p3_calls = [c for c in calls if c["system"] == llm.P3_SYSTEM]
     p4_calls = [c for c in calls if c["system"] == llm.P4_SYSTEM]
     assert len(p3_calls) == 2 and len(p4_calls) == 2
-    # The blue c6 lane JOINED the merged call for its chunk (G2') and the
+    # The blue b1 lane JOINED the merged call for its chunk (G2') and the
     # enforced prefix carried into the stored response rows.
-    assert any("concept_id: c6" in c["user"] and "[BLUE: user_added" in c["user"]
+    assert any("concept_id: b1" in c["user"] and "[BLUE: user_added" in c["user"]
                for c in p4_calls)
     l3rows = [t for t in store.list_trail(sid) if t["stage"] == "L3"]
     assert len(l3rows) == 6  # one row per (scenario, concept)
     blue_rows = [json.loads(t["payload"]) for t in l3rows
-                 if t["concept_id"] == "c6"]
+                 if t["concept_id"] == "b1"]
     assert blue_rows and blue_rows[0]["feedback"].startswith(llm.P4_BLUE_PREFIX)
 
 

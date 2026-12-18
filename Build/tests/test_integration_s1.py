@@ -1,7 +1,7 @@
 """S1 integration tests (Integration_Tracker S1/S6/S7/S8 ride-along).
 
 Keyless CI stays green: stub assertions always run; live tests skip without
-keys; fallback tests force bad-key/bad-JSON and assert stub shape + mode=stub.
+keys; outage tests force bad-key/bad-JSON and assert mode=unavailable (503).
 Isolated DB pattern mirrors tests/test_locks.py:14.
 """
 from __future__ import annotations
@@ -32,7 +32,7 @@ def mk_user(prefix="s1"):
     return store.get_or_create_user(f"{prefix}-{uuid.uuid4().hex[:6]}")
 
 
-def mk_session(uid, file="seed-demo.pdf"):
+def mk_session(uid, file="document.pdf"):
     return store.create_session(uid, file)
 
 
@@ -78,9 +78,9 @@ def test_parse_pdf_signature_additive():
 def test_extract_list_shape_frozen():
     parsed = parse.parse_pdf("demo.pdf")
     concepts = llm.extract_concepts(parsed["markdown"], parsed["figures"])
-    assert isinstance(concepts, list) and concepts
-    # Confirm guards still pass on stub shape.
-    assert any(c.get("kind") == "main" for c in concepts)
+    # Frozen return shape is still a list; demo seed removed -> keyless
+    # stub extracts nothing (live extract / manual headings supply rows).
+    assert isinstance(concepts, list) and concepts == []
 
 
 def test_extract_with_status_stub_labels(monkeypatch):
@@ -91,32 +91,47 @@ def test_extract_with_status_stub_labels(monkeypatch):
     assert set(["concepts", "mode", "model", "fallback_reason"]) <= set(st)
     assert st["mode"] == "stub" and st["model"] == "stub"
     assert st["fallback_reason"]
-    assert isinstance(st["concepts"], list) and st["concepts"]
+    assert isinstance(st["concepts"], list) and st["concepts"] == []
 
 
-# ---- fallback: bad key / bad JSON -> stub + mode=stub (never 502) ----
+# ---- outage: bad key / bad JSON -> mode=unavailable, no concepts ----
 
-def test_fallback_bad_key_goes_stub(monkeypatch):
-    # S2h: links route by id; chain fails -> labelled stub, never 502.
+def test_fallback_bad_key_unavailable_no_concepts(monkeypatch):
+    # S2h: links route by id; every attempted link fails -> fail closed,
+    # never the seed stub.
     monkeypatch.setenv("OPENCODE_API_KEY", "bad-key-for-test")
     monkeypatch.delenv("LLM_MODELS", raising=False)
     # Force the chain to fail fast without network.
     monkeypatch.setattr(llm, "_llm_generate", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("401 bad key")))
     parsed = parse.parse_pdf("demo.pdf")
     st = llm.extract_concepts_with_status(parsed["markdown"], parsed["figures"])
-    assert st["mode"] == "stub" and st["model"] == "stub"
-    assert st["fallback_reason"]
-    assert isinstance(st["concepts"], list) and st["concepts"]
+    assert st["mode"] == "unavailable" and st["model"] == "unavailable"
+    assert "401" in st["fallback_reason"]
+    assert st["concepts"] == []
 
 
-def test_fallback_bad_json_goes_stub(monkeypatch):
+def test_fallback_bad_json_unavailable_no_concepts(monkeypatch):
     monkeypatch.setenv("OPENCODE_API_KEY", "dummy")
     monkeypatch.delenv("LLM_MODELS", raising=False)
     monkeypatch.setattr(llm, "_llm_generate", lambda *a, **k: "not-json {{{")
     parsed = parse.parse_pdf("demo.pdf")
     st = llm.extract_concepts_with_status(parsed["markdown"], parsed["figures"])
-    assert st["mode"] == "stub"
-    assert "bad JSON" in st["fallback_reason"] or st["fallback_reason"]
+    assert st["mode"] == "unavailable" and st["model"] == "unavailable"
+    assert st["concepts"] == []
+    assert "bad JSON" in st["fallback_reason"]
+
+
+def test_extract_route_outage_503_message(monkeypatch):
+    # Route-level: total outage -> HTTP 503 with the exact user message.
+    monkeypatch.setenv("OPENCODE_API_KEY", "bad-key-for-test")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "bad-key-for-test")
+    monkeypatch.delenv("LLM_MODELS", raising=False)
+    monkeypatch.setattr(llm, "_llm_generate", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("503 down")))
+    u = mk_user("ex503")
+    s = mk_session(u["id"], "lecture.pdf")
+    r = client.post(f"/api/sessions/{s['id']}/extract", params={"user_id": u["id"]})
+    assert r.status_code == 503
+    assert r.json()["detail"] == llm.AI_DOWN_MESSAGE
 
 
 def test_validation_rejects_bad_shapes():
@@ -154,13 +169,14 @@ def test_validation_rejects_bad_shapes():
 def test_live_extract_shape():
     parsed = parse.parse_pdf("demo.pdf")
     st = llm.extract_concepts_with_status(parsed["markdown"], parsed["figures"])
-    # Live or stub both must pass Confirm guards (no UI break on swap).
-    # Strict shape check only when mode=live: stub seeds are trusted and may
-    # contain user_added (blue) rows the live-only validator would reject
-    # (e.g. fallback-to-stub path during a 503 outage).
+    # Strict shape check only when mode=live. Stub (keyless) and outage
+    # (mode=unavailable) both carry no concepts since the demo seed was
+    # removed — neither may present fabricated rows.
     if st["mode"] == "live":
         llm.validate_extract_shape(st["concepts"])
-    assert any(c.get("kind") == "main" for c in st["concepts"])
+        assert any(c.get("kind") == "main" for c in st["concepts"])
+    else:
+        assert st["concepts"] == []
 
 
 @pytest.mark.skipif(not config.is_llama_live(), reason="no LLAMA key (keyless CI skip)")

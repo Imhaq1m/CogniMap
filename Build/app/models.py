@@ -42,7 +42,7 @@ class Concept(BaseModel):
     """Locks §1 extractor shape + session_id-only scoping (§0, no user_id).
 
     Dual id-key convention (canonical, frozen post-Step 0 — do not rename):
-    DB/store use `id`; seed/extract JSON use `concept_id`; Concept aliases
+    DB/store use `id`; extract JSON uses `concept_id`; Concept aliases
     concept_id→id (populate_by_name); frontend bridges with `||` fallbacks
     (c.concept_id || c.id). Consistent today; schema freeze forbids rename.
     """

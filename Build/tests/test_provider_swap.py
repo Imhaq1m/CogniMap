@@ -6,8 +6,9 @@ chain tests monkeypatch the wrappers. Covers (S2i): the Go-primary mixed
 default chain, per-link routing BY MODEL ID (muse-ember-* -> opencode;
 deepseek-* -> DeepSeek; anything else raises -> chain advances), key gating
 per link, request shapes + content-only reading + json_mode flag, primary
-429 fall-through to the backup live link, HTTP/empty failures -> labelled
-stub (never 502), and list-shape fixes. Groq/qwen have no routing left and
+429 fall-through to the backup live link, HTTP/empty failures on every
+attempted link -> mode=unavailable fail-closed (no pass), keyless -> stub,
+and list-shape fixes. Groq/qwen have no routing left and
 their stale env names + ids cannot 400 or route the chain.
 Isolated DB pattern mirrors tests/test_locks.py:14.
 """
@@ -34,7 +35,7 @@ def mk_user(prefix="pb"):
 
 
 def mk_session(uid):
-    return store.create_session(uid, "seed-demo.pdf")
+    return store.create_session(uid, "document.pdf")
 
 
 def main_row(cid="m1"):
@@ -353,9 +354,9 @@ def test_p2_primary_429_falls_through_to_backup_live(monkeypatch):
     assert calls[1]["json"]["thinking"] == {"type": "disabled"}
 
 
-# ---- labelled stub is the last resort: all links fail / keys absent ----
+# ---- outage fail-closed vs keyless stub: all attempted links fail / keys absent ----
 
-def test_deepseek_http_429_falls_back_to_labelled_stub(monkeypatch):
+def test_deepseek_http_429_unavailable_no_pass(monkeypatch):
     u = mk_user("dstub")
     s = mk_session(u["id"])
     store.confirm_selection(s["id"], u["id"], [main_row("m1")])
@@ -365,12 +366,14 @@ def test_deepseek_http_429_falls_back_to_labelled_stub(monkeypatch):
     st = llm.evaluate_paraphrase_with_status(
         s["id"], "m1", "my own words", user_id=u["id"]
     )
-    assert st["mode"] == "stub" and st["model"] == "stub"
+    # Attempted-but-exhausted chain: fail closed, never a stub pass.
+    assert st["mode"] == "unavailable" and st["model"] == "unavailable"
     assert "429" in st["fallback_reason"]
-    assert st["evaluation"]["passed"] is True
+    assert st["evaluation"]["passed"] is False
+    assert st["evaluation"]["feedback"] == llm.AI_DOWN_MESSAGE
 
 
-def test_opencode_http_503_falls_back_to_labelled_stub(monkeypatch):
+def test_opencode_http_503_unavailable_no_pass(monkeypatch):
     u = mk_user()
     s = mk_session(u["id"])
     store.confirm_selection(s["id"], u["id"], [main_row("m1")])
@@ -380,9 +383,10 @@ def test_opencode_http_503_falls_back_to_labelled_stub(monkeypatch):
     st = llm.evaluate_paraphrase_with_status(
         s["id"], "m1", "my own words", user_id=u["id"]
     )
-    assert st["mode"] == "stub" and st["model"] == "stub"
+    assert st["mode"] == "unavailable" and st["model"] == "unavailable"
     assert "503" in st["fallback_reason"]
-    assert st["evaluation"]["passed"] is True
+    assert st["evaluation"]["passed"] is False
+    assert st["evaluation"]["feedback"] == llm.AI_DOWN_MESSAGE
 
 
 def test_unkeyed_links_skipped_without_burning_attempts(monkeypatch):
@@ -467,13 +471,15 @@ def test_caps_parity():
     assert 0 < llm.DEEPSEEK_MAX_TOKENS <= llm.DEEPSEEK_MAX_TOKENS_EXTRACT
 
 
-def test_p1_empty_list_reason_is_clean(monkeypatch):
+def test_p1_empty_list_unavailable_reason_is_clean(monkeypatch):
     opencode_env(monkeypatch)
     fake_http(monkeypatch, payload={
         "choices": [{"message": {"content": "[]"}}]
     })
     st = llm.extract_concepts_with_status("")
-    assert st["mode"] == "stub"
+    # Attempted chain exhausted (valid-but-empty): fail closed, no seed backup.
+    assert st["mode"] == "unavailable" and st["model"] == "unavailable"
+    assert st["concepts"] == []
     assert "no concepts" in st["fallback_reason"]
     assert "validation failed" not in st["fallback_reason"]
 

@@ -33,7 +33,9 @@ chain names what actually serves.
 
 S2h (2026-10-23, grill G-Route): routing moved to a MIXED CHAIN — the
 LLM_MODELS list may combine provider ids and every chain link resolves its
-provider by model id, one attempt per link, full list -> labelled stub.
+provider by model id, one attempt per link; exhausted chain -> unavailable
+fail-closed when links were attempted (route 503), labelled stub only when
+keyless/demo-forced (nothing attempted).
 LLM_PROVIDER is REMOVED (a global selector contradicts per-activity chain
 order).
 

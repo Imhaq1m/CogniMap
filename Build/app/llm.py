@@ -1,4 +1,4 @@
-"""CogniMap — model-agnostic LLM interfaces (Locks §8) + seed-backed stubs.
+"""CogniMap — model-agnostic LLM interfaces (Locks §8) + stub fallbacks.
 
 Locked signatures (Locks §8 — stubs MUST keep these so a model swap needs no
 UI change):
@@ -24,7 +24,7 @@ deepseek-* -> paid DeepSeek backup with thinking disabled; Groq removed
 entirely in S2i and unroutable links raise, falling through to the next link
 or the labelled stub). Keyless stays stub.
 List return shape frozen; mode/model/fallback_reason travel out-of-band via
-extract_concepts_with_status (routes use it for labelling, never 502).
+extract_concepts_with_status (routes use it for labelling; outage -> 503).
 S2 live (additive): evaluate_paraphrase uses the same chain with a balanced
 rubric (accuracy + originality both pass; minor omissions allowed; hint is
 one nudge, never the answer). Blue user_added rows stay a no-LLM bypass.
@@ -43,6 +43,22 @@ page-cited). A valid live fail stays live; mode=rules labels pure
 rule-based submits; strict clear math stays app-side.
 Prompt texts live in app.prompts for the FYP write-up (S7); this module
 imports them, so llm.P*_SYSTEM keeps resolving.
+
+Outage fail-closed (2026-12-18, user request): when live mode was actually
+attempted (>=1 keyed link tried) and every attempted link failed, the
+*_with_status functions return mode="unavailable" (model="unavailable")
+instead of the lenient stub pass — graders return passed=False with
+feedback AI_DOWN_MESSAGE, extract returns [], scenario returns the message
+as its text. Routes translate mode="unavailable" to HTTP 503 with
+AI_DOWN_MESSAGE *before* any persistence (no trail rows, no scenario row,
+no link brightening, no stage advance). Keyless/demo-forced grader stubs
+are unchanged: nothing attempted -> stub (the stub engines above remain the
+keyless path, and their lenient passes only ever fire there).
+
+Demo seed removed (2026-12-18, user request): seed.json, load_seed_concepts,
+GET /api/seed and POST .../seed-load are gone. The keyless/demo extract stub
+now returns [] — concepts come only from a live extract or from headings the
+user adds manually at Confirm.
 """
 from __future__ import annotations
 
@@ -70,7 +86,10 @@ from .prompts import (
 
 log = logging.getLogger("cognimap.llm")
 
-SEED_PATH = os.path.join(os.path.dirname(__file__), "seed.json")
+# Exact user-facing message when every attempted live link failed (outage).
+# Routes surface it as the HTTP 503 detail; graders also carry it as feedback
+# so direct (§8 frozen-signature) callers fail closed with passed=False.
+AI_DOWN_MESSAGE = "AI providers down, try again later."
 
 # P1 input windows (chars of collapsed markdown, not raw).
 # OpenCode Go Muse Ember 1.1 has 1M ctx, so the primary link takes up to 100k
@@ -137,14 +156,6 @@ def _p1_window_for_model(model: str) -> int:
     except Exception:
         pass
     return P1_OPENCODE_WINDOW
-
-
-def load_seed_concepts() -> list[dict]:
-    with open(SEED_PATH, encoding="utf-8") as f:
-        data = json.load(f)
-    if isinstance(data, dict) and "concepts" in data:
-        return data["concepts"]
-    return data if isinstance(data, list) else []
 
 
 def build_p1_user(
@@ -430,60 +441,20 @@ def validate_eval_results_shape(data: object, lane_ids: list[str],
 
 
 # ---------------------------------------------------------------------------
-# Stub core (frozen behaviour, seed-grounded).
+# Stub core (frozen behaviour; demo seed removed 2026-12-18).
 # ---------------------------------------------------------------------------
 
 def _stub_extract_concepts(markdown: str, figures: list[dict] | None = None) -> list[dict]:
-    """Stub wired to figures (Locks §1 Q4 + §8).
+    """Keyless/demo extract stub: no concepts (demo seed removed).
 
-    Demo-blue note (Locks §1 provenance): seed.json c6 is a demo-blue row
-    (source=user_added, explanation_text="", explanation_source="user") —
-    the correct two-step Confirm shape, included in the stub seed so the
-    blue bypass / plausibility-check path demos without keys. A real
-    extractor outputs extracted rows only; user_added rows are created at
-    Confirm (Phase-1) / Phase-2 Confirm, never by the extractor.
-
-    Starts from seed JSON, then links LlamaParse figures to concepts via
-    diagram_refs/diagram_description: a figure attaches to concepts whose
-    pages overlap the figure page (doc-scope grounding). Seed rows already
-    carry diagram_refs for fig-p5-1/fig-p13-1; this keeps them only when the
-    figure id is present in the input, drops stale refs, and fills
-    image_path/caption defaults from the figure meta. Guarantees the
-    figure→diagram_refs/diagram_description path is exercised (M10).
+    There is no seed data to fall back to, so without a live provider the
+    extractor returns [] — the UI then offers manual heading entry at
+    Confirm, and blue user_added rows are created there (Phase-1) /
+    Phase-2 Confirm, never by an extractor. Figure linking
+    (diagram_refs/diagram_description) is a live-extractor behaviour.
     """
-    _ = markdown
-    figs = list(figures or [])
-    by_id = {str(f.get("diagram_id", "")): f for f in figs if f.get("diagram_id")}
-    seed = load_seed_concepts()
-    out: list[dict] = []
-    for c in seed:
-        d = dict(c)
-        refs = list(d.get("diagram_refs") or [])
-        # Keep only refs whose figure was actually parsed (no phantom links).
-        kept = [r for r in refs if str(r.get("diagram_id", "")) in by_id]
-        # If the seed row has no refs but a figure shares a page, attach it
-        # (Q4: extractor reads figures + outputs diagram_description).
-        if not kept:
-            pages = set(d.get("pages") or [])
-            for f in figs:
-                if f.get("page") in pages:
-                    kept.append(
-                        {"diagram_id": str(f["diagram_id"]), "page": int(f["page"])}
-                    )
-                    break
-        d["diagram_refs"] = kept
-        if kept and not (d.get("diagram_description") or "").strip():
-            first = by_id.get(str(kept[0].get("diagram_id", "")), {})
-            cap = str(first.get("caption") or "").strip()
-            if cap:
-                d["diagram_description"] = cap
-        # Normalise figure image_path convention for the UI (§0).
-        for r in d["diagram_refs"]:
-            fid = str(r.get("diagram_id", ""))
-            if fid and fid in by_id and not by_id[fid].get("image_path"):
-                by_id[fid]["image_path"] = f"/static/diagrams/{fid}.png"
-        out.append(d)
-    return out
+    _ = (markdown, figures)
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -798,7 +769,8 @@ def _llm_generate(model: str, system: str, user: str, api_key: str, timeout_s: i
     (subscription primary, 1M ctx; legacy muse-spark-* also routes here),
     deepseek-* -> _deepseek_generate (paid backup, thinking off).
     Unroutable ids raise -> the chain advances to the
-    next link and, after all fail, the labelled stub answers (never 502).
+    next link and, after all attempted links fail, callers fail closed
+    with mode="unavailable" (routes 503 AI_DOWN_MESSAGE).
     """
     provider = config.model_provider(model)
     if provider == "opencode":
@@ -819,8 +791,10 @@ def extract_concepts_with_status(
     Chain: mixed LLM_MODELS (S2i Go primary -> DeepSeek backup) routed
     BY MODEL ID, one attempt per link -> stub.
     On 429/5xx/bad-JSON/validation fail, advance to next link; after all
-    fail, seed-grounded stub. Never 502 in demo. Logs fallback_reason
-    server-side without keys.
+    attempted links fail, mode="unavailable" with no concepts (route 503s
+    AI_DOWN_MESSAGE — no backup concepts during an outage). Only when nothing
+    was attempted (all links skipped) does the stub answer (empty list).
+    Logs fallback_reason server-side without keys.
     """
     figs = list(figures or [])
     if not config.is_llm_live():
@@ -838,6 +812,7 @@ def extract_concepts_with_status(
         collapsed_len = len(markdown or "")
     last_reason = ""
     skipped: list[str] = []
+    attempted = 0
     for model in models:
         api_key = config.get_llm_key(model)  # per-link key (never logged)
         if not api_key:
@@ -852,6 +827,7 @@ def extract_concepts_with_status(
                 model, collapsed_len,
             )
             continue
+        attempted += 1
         user_prompt = build_p1_user(markdown, figs, max_chars=_p1_window_for_model(model))
         try:
             log.info("extract: trying live model=%s", model)
@@ -885,14 +861,21 @@ def extract_concepts_with_status(
             log.info("extract: live ok model=%s n=%d", model, len(concepts))
             return {"concepts": concepts, "mode": "live", "model": model, "fallback_reason": ""}
         except Exception as e:
-            # 429/5xx/network/auth — advance the chain, never 502.
+            # 429/5xx/network/auth — advance the chain; exhausting it after
+            # real attempts fails closed below (route 503), never a stub pass.
             last_reason = f"{model}: {type(e).__name__}: {str(e)[:200]}"
             log.warning("extract: %s", last_reason)
             continue
-    concepts = _stub_extract_concepts(markdown, figs)
     reason = last_reason or "all live models failed — stub fallback"
     if skipped:
         reason += f" [+ unkeyed links skipped: {', '.join(skipped)}]"
+    if attempted:
+        # Every attempted live link failed (outage): no stub concepts as a
+        # backup — the route 503s with AI_DOWN_MESSAGE so the user retries.
+        log.warning("extract: mode=unavailable reason=%s", reason)
+        return {"concepts": [], "mode": "unavailable", "model": "unavailable",
+                "fallback_reason": reason}
+    concepts = _stub_extract_concepts(markdown, figs)
     log.warning("extract: mode=stub reason=%s", reason)
     return {"concepts": concepts, "mode": "stub", "model": "stub", "fallback_reason": reason}
 
@@ -901,8 +884,9 @@ def extract_concepts_with_status(
 def extract_concepts(markdown: str, figures: list[dict] | None = None) -> list[dict]:
     """Frozen §8 signature: returns list only (labelling out-of-band).
 
-    Live behind env flags; keyless/bad-key/bad-JSON always falls back to the
-    seed-grounded stub so the supervisor demo never breaks. Routes needing
+    Live behind env flags; keyless falls back to the empty stub and an
+    exhausted chain to unavailable (also []), so the route never breaks.
+    Routes needing
     mode/model/warning use extract_concepts_with_status.
     """
     return extract_concepts_with_status(markdown, figures)["concepts"]
@@ -1018,7 +1002,7 @@ def validate_paraphrase_eval_shape(data: object, reference: str = "") -> dict:
 
 
 def _stub_evaluate_paraphrase(concept: dict, paraphrase: str) -> dict:
-    """Lenient keyless/fallback check (S2 DONE gate: seed still reaches 100%)."""
+    """Lenient keyless check: any non-empty paraphrase passes (stub mode)."""
     _ = concept
     ok = bool((paraphrase or "").strip())
     return {
@@ -1034,6 +1018,17 @@ def _stub_evaluate_paraphrase(concept: dict, paraphrase: str) -> dict:
         "hint": "" if ok else
         "Restate the explanation in your own words, tying to the cited pages "
         "(stub-grounded hint).",
+    }
+
+
+def _unavailable_paraphrase_eval() -> dict:
+    """Fail-closed P2 verdict for a total outage: never passes, not graded."""
+    return {
+        "passed": False,
+        "accuracy": f"Not graded — {AI_DOWN_MESSAGE}",
+        "originality": f"Not graded — {AI_DOWN_MESSAGE}",
+        "feedback": AI_DOWN_MESSAGE,
+        "hint": "",
     }
 
 
@@ -1101,12 +1096,14 @@ def evaluate_paraphrase_with_status(
     user_prompt = build_p2_user(c, text)
     last_reason = ""
     skipped: list[str] = []
+    attempted = 0
     for model in models:
         api_key = config.get_llm_key(model)  # per-link key (never logged)
         if not api_key:
             skipped.append(model)
             log.info("paraphrase: %s: skipped (provider key absent)", model)
             continue
+        attempted += 1
         try:
             log.info("paraphrase: trying live model=%s concept=%s", model, concept_id)
             raw = _llm_generate(
@@ -1126,10 +1123,17 @@ def evaluate_paraphrase_with_status(
             log.warning("paraphrase: %s", last_reason)
             continue
 
-    evaluation = _stub_evaluate_paraphrase(c, text)
     reason = last_reason or "all live models failed — stub fallback"
     if skipped:
         reason += f" [+ unkeyed links skipped: {', '.join(skipped)}]"
+    if attempted:
+        # Outage: fail closed — route 503s AI_DOWN_MESSAGE before recording
+        # any attempt; direct callers get passed=False, never a stub pass.
+        log.warning("paraphrase: mode=unavailable reason=%s", reason)
+        return {"evaluation": _unavailable_paraphrase_eval(),
+                "mode": "unavailable", "model": "unavailable",
+                "fallback_reason": reason}
+    evaluation = _stub_evaluate_paraphrase(c, text)
     log.warning("paraphrase: mode=stub reason=%s", reason)
     return {"evaluation": evaluation, "mode": "stub",
             "model": "stub", "fallback_reason": reason}
@@ -1144,7 +1148,8 @@ def evaluate_paraphrase(session_id: str, concept_id: str, paraphrase: str,
     defense-in-depth so every §8 call verifies, never session_id alone).
     Blue (user_added): bypass LLM — non-empty user text passes with
     plausibility-check feedback, never doc-cited. Extracted: balanced live
-    rubric (accuracy + originality) with lenient stub fallback; routes use
+    rubric (accuracy + originality) with keyless lenient stub fallback and
+    fail-closed unavailable on an exhausted chain; routes use
     evaluate_paraphrase_with_status for mode/model/warning labelling.
     """
     return evaluate_paraphrase_with_status(
@@ -1181,7 +1186,8 @@ def generate_scenario_with_status(
     App owns the partition (Locks §3+§8): the chunk is app-supplied and the
     live model may only verbalize text for it — validate_scenario_text_shape
     demands an id echo that equals the chunk, else the chain advances and
-    the labelled stub answers (never 502). Chain: mixed LLM_MODELS routed BY
+    (once exhausted) mode="unavailable" answers — no stub scenario is
+    persisted during an outage. Chain: mixed LLM_MODELS routed BY
     MODEL ID (S2i Go primary -> DeepSeek backup), one attempt per link;
     unkeyed links are skipped and noted in fallback_reason without burning
     an attempt. Keys never logged.
@@ -1198,12 +1204,14 @@ def generate_scenario_with_status(
     user_prompt = build_p3_user(pick, chunk_rows, mains_rows)
     last_reason = ""
     skipped: list[str] = []
+    attempted = 0
     for model in config.get_llm_models():
         api_key = config.get_llm_key(model)  # per-link key (never logged)
         if not api_key:
             skipped.append(model)
             log.info("l3 generate: %s: skipped (provider key absent)", model)
             continue
+        attempted += 1
         try:
             log.info("l3 generate: trying live model=%s chunk=%s", model, pick)
             raw = _llm_generate(
@@ -1224,10 +1232,17 @@ def generate_scenario_with_status(
             last_reason = f"{model}: {type(e).__name__}: {str(e)[:200]}"
             log.warning("l3 generate: %s", last_reason)
             continue
-    scn = _generate_scenario_stub(chunk_ids, context_markdown)
     reason = last_reason or "all live models failed — stub fallback"
     if skipped:
         reason += f" [+ unkeyed links skipped: {', '.join(skipped)}]"
+    if attempted:
+        # Outage: fail closed — route 503s before creating any scenario row.
+        log.warning("l3 generate: mode=unavailable reason=%s", reason)
+        return {"scenario": {"scenario_id": "", "text": AI_DOWN_MESSAGE,
+                             "concept_ids": list(pick)},
+                "mode": "unavailable", "model": "unavailable",
+                "fallback_reason": reason}
+    scn = _generate_scenario_stub(chunk_ids, context_markdown)
     log.warning("l3 generate: mode=stub reason=%s", reason)
     return {"scenario": scn, "mode": "stub", "model": "stub",
             "fallback_reason": reason}
@@ -1266,8 +1281,16 @@ def _empty_just_entry(cid: str, blue: bool) -> dict:
             "feedback": _L3_MISSING_FEEDBACK_FAIL, "hint": _L3_GENERIC_HINT}
 
 
+def _unavailable_lane_entry(cid: str, blue: bool) -> dict:
+    """Fail-closed P4 lane for a total outage: never passes, not graded."""
+    feedback = AI_DOWN_MESSAGE
+    if blue:
+        feedback = f"{P4_BLUE_PREFIX} — {AI_DOWN_MESSAGE}"
+    return {"concept_id": cid, "passed": False, "feedback": feedback, "hint": ""}
+
+
 def _stub_lane_entry(cid: str, blue: bool) -> dict:
-    """Lenient stub copy for a live lane when the whole chain failed."""
+    """Lenient stub copy for a live lane when no live link was attempted."""
     if blue:
         return {"concept_id": cid, "passed": True,
                 "feedback": "user-defined — plausibility check, not doc-cited.",
@@ -1281,7 +1304,7 @@ def _evaluate_scenario_stub(session_id: str, scenario_id: str,
                             selections: list[dict] | None = None) -> dict:
     """Frozen stub behaviour (keyless + fallback), byte-identical output.
 
-    Keyless full-run seed clears still land; keyless CI stays green; copies
+    Keyless full runs still clear; keyless CI stays green; copies
     keep the historical stub-grounded wording (their mode=stub label makes
     it truthful).
     """
@@ -1437,12 +1460,14 @@ def evaluate_scenario_with_status(
     user_prompt = build_p4_user(str(scn.get("text") or ""), lanes)
     last_reason = ""
     skipped: list[str] = []
+    attempted = 0
     for model in config.get_llm_models():
         api_key = config.get_llm_key(model)  # per-link key (never logged)
         if not api_key:
             skipped.append(model)
             log.info("l3 submit: %s: skipped (provider key absent)", model)
             continue
+        attempted += 1
         try:
             log.info("l3 submit: trying live model=%s lanes=%s",
                      model, sorted(lane_ids))
@@ -1469,13 +1494,22 @@ def evaluate_scenario_with_status(
             log.warning("l3 submit: %s", last_reason)
             continue
 
-    # Whole chain dead: lenient stub lanes (the pre-agreed demo-safety trade;
-    # a VALID LIVE FAIL above always stays live). Labelled, never 502.
-    lane_results = [_stub_lane_entry(l["concept_id"], l["blue"]) for l in lanes]
-    entries = tier1 + empty_lanes + lane_results
     reason = last_reason or "all live models failed — stub fallback"
     if skipped:
         reason += f" [+ unkeyed links skipped: {', '.join(skipped)}]"
+    if attempted:
+        # Whole chain dead (outage): fail closed — every live lane fails with
+        # AI_DOWN_MESSAGE (route 503s before recording anything); a VALID
+        # LIVE FAIL above always stays live. Tier-1/empty rule lanes above
+        # still answered honestly in _finish's clear math.
+        lane_results = [_unavailable_lane_entry(l["concept_id"], l["blue"]) for l in lanes]
+        entries = tier1 + empty_lanes + lane_results
+        log.warning("l3 submit: mode=unavailable reason=%s", reason)
+        return {"evaluation": _finish(_ordered(entries)), "mode": "unavailable",
+                "model": "unavailable", "fallback_reason": reason}
+    # Nothing attempted (all links skipped): keyless-style stub lanes.
+    lane_results = [_stub_lane_entry(l["concept_id"], l["blue"]) for l in lanes]
+    entries = tier1 + empty_lanes + lane_results
     log.warning("l3 submit: mode=stub reason=%s", reason)
     return {"evaluation": _finish(_ordered(entries)), "mode": "stub",
             "model": "stub", "fallback_reason": reason}
@@ -1629,9 +1663,17 @@ def _probe_rule_fail(side: str) -> dict:
             "hint": _L5_GENERIC_HINT_FAIL}
 
 
+def _unavailable_probe_entry(side: str, blue: bool) -> dict:
+    """Fail-closed P5 lane for a total outage: never passes, not graded."""
+    feedback = AI_DOWN_MESSAGE
+    if blue:
+        feedback = f"{P4_BLUE_PREFIX} — {AI_DOWN_MESSAGE}"
+    return {"passed": False, "feedback": feedback, "hint": ""}
+
+
 def _probe_stub_entry(side: str, blue: bool) -> dict:
-    """Lenient chain-dead stub lane (old frozen stub wording, truthful
-    under the mode=stub label)."""
+    """Lenient stub lane when no live link was attempted (old frozen stub
+    wording, truthful under the mode=stub label)."""
     tag = f"{P4_BLUE_PREFIX}. " if blue else ""
     if side == "why":
         return {"passed": True,
@@ -1802,12 +1844,14 @@ def probe_link_with_status(
     user_prompt = build_p5_user(edge, a, b, lanes, why_answer, fail_answer)
     last_reason = ""
     skipped: list[str] = []
+    attempted = 0
     for model in config.get_llm_models():
         api_key = config.get_llm_key(model)  # per-link key (never logged)
         if not api_key:
             skipped.append(model)
             log.info("l5 probe: %s: skipped (provider key absent)", model)
             continue
+        attempted += 1
         try:
             log.info("l5 probe: trying live model=%s link=%s sides=%s",
                      model, edge.get("id"), lanes)
@@ -1835,12 +1879,22 @@ def probe_link_with_status(
             log.warning("l5 probe: %s", last_reason)
             continue
 
-    # Whole chain dead: lenient stub lanes (pre-agreed demo-safety trade;
-    # a VALID LIVE FAIL above always stays live). Labelled, never 502.
-    lane_eval = {s: _probe_stub_entry(s, blue) for s in lanes}
     reason = last_reason or "all live models failed — stub fallback"
     if skipped:
         reason += f" [+ unkeyed links skipped: {', '.join(skipped)}]"
+    if attempted:
+        # Whole chain dead (outage): fail closed — graded lanes fail with
+        # AI_DOWN_MESSAGE (route 503s before probe_submit); a VALID LIVE
+        # FAIL above always stays live. Locked sides keep their frozen pass
+        # and rule-fail sides stay fails via _merge_probe_eval.
+        lane_eval = {s: _unavailable_probe_entry(s, blue) for s in lanes}
+        log.warning("l5 probe: mode=unavailable reason=%s", reason)
+        evaluation = _merge_probe_eval(why_locked, fail_locked, lane_eval,
+                                       rule_fails)
+        return {"evaluation": evaluation, "mode": "unavailable",
+                "model": "unavailable", "fallback_reason": reason}
+    # Nothing attempted (all links skipped): keyless-style stub lanes.
+    lane_eval = {s: _probe_stub_entry(s, blue) for s in lanes}
     log.warning("l5 probe: mode=stub reason=%s", reason)
     evaluation = _merge_probe_eval(why_locked, fail_locked, lane_eval,
                                    rule_fails)

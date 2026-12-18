@@ -140,7 +140,6 @@ def test_ownership_every_route_404():
         ra = client.get(f"/api/sessions/{sid}/{p}", params={"user_id": a["id"]})
         assert ra.status_code == 200, (p, ra.text)
     posts_missing = [
-        ("seed-load", {}),
         ("upload", {"file": "x.pdf"}),
         ("extract", None),
         ("confirm-selection", {"concepts": FOUR}),
@@ -480,27 +479,20 @@ def test_m2_list_hardened_no_cross_user():
     assert sa["id"] not in {x["id"] for x in lb}
 
 
-# ---- M3: seed-load gated round-trip ----
+# ---- M3: demo seed removed (2026-12-18) ----
 
-def test_m3_seed_load_round_trip_and_gate():
+def test_m3_seed_routes_removed_and_stub_extract_empty():
     u = mk_user("seedU")
-    s = mk_session(u["id"], "seed-demo.pdf")
+    s = mk_session(u["id"], "document.pdf")
     sid = s["id"]
-    r = client.post(f"/api/sessions/{sid}/seed-load", params={"user_id": u["id"]})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["stage"] == "L1-2" and body["mains"] >= 1
-    assert store.get_session(sid)["stage"] == "L1-2"
-    # Trail init wrote one steps1-2 event row per concept.
-    stages = [t["stage"] for t in store.list_trail(sid)]
-    assert "steps1-2" in stages
-    # Second seed-load blocked (already locked / not empty).
-    r2 = client.post(f"/api/sessions/{sid}/seed-load", params={"user_id": u["id"]})
-    assert r2.status_code == 400
-    # Cross-user seed-load 404s.
-    v = mk_user("seedV")
+    # Both demo-seed routes are gone.
+    assert client.get("/api/seed").status_code == 404
     assert client.post(f"/api/sessions/{sid}/seed-load",
-                       params={"user_id": v["id"]}).status_code == 404
+                       params={"user_id": u["id"]}).status_code == 404
+    # Keyless extract stub returns no concepts (no seed to fall back to).
+    parsed = parse.parse_pdf("document.pdf")
+    assert llm.extract_concepts(parsed["markdown"], parsed["figures"]) == []
+    assert not hasattr(llm, "load_seed_concepts")
 
 
 # ---- M4: Confirm copy verbatim §6.1 ----
@@ -607,13 +599,15 @@ def test_m10_parse_pdf_alias_and_figures_wiring():
     b = parse.llamaparse_stub("demo.pdf")
     assert a["markdown"] == b["markdown"] and a["figures"] == b["figures"]
     figs = a["figures"]
-    concepts = llm.extract_concepts(a["markdown"], figs)
     fig_ids = {f["diagram_id"] for f in figs}
+    assert fig_ids  # stub figures still wired through parse
+    # Demo seed removed: stub extract yields no concepts (hence no phantom
+    # diagram refs); diagram linking is a live-extractor behaviour.
+    concepts = llm.extract_concepts(a["markdown"], figs)
+    assert concepts == []
     for c in concepts:
         for r in (c.get("diagram_refs") or []):
             assert r["diagram_id"] in fig_ids
-    c1 = next(c for c in concepts if c["concept_id"] == "c1")
-    assert c1["diagram_refs"] and c1["diagram_description"]
     # Empty figures → no phantom refs.
     bare = llm.extract_concepts(a["markdown"], [])
     assert all(not (c.get("diagram_refs") or []) for c in bare)
@@ -638,13 +632,11 @@ def test_minor_guard_copy_and_labels():
     assert "pytest" in req
 
 
-def test_minor_seed_shape_small_seeds():
+def test_minor_partition_shapes_small_sets():
     import math as _m
-    seed = llm.load_seed_concepts()
-    mains = [c for c in seed if c["kind"] == "main"]
-    assert len(mains) == 6  # default seed: 6 mains → ceil(6/3)=2, partition 3+3
-    assert len(store.partition_chunks([m["concept_id"] for m in mains])) == 2
-    # Reviewer note: 2+2 remainder (n=4/7) + n=1 exception need small seeds.
+    # 6 mains → ceil(6/3)=2 scenarios, partition 3+3.
+    assert len(store.partition_chunks([f"m{i}" for i in range(6)])) == 2
+    # Reviewer note: 2+2 remainder (n=4/7) + n=1 exception need small sets.
     for n, total in ((1, 1), (4, 2), (7, 3)):
         ids = [f"s{i}" for i in range(n)]
         assert len(store.partition_chunks(ids)) == _m.ceil(n / 3) == total

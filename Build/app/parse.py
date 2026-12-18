@@ -3,7 +3,7 @@
 Locked parsing: LlamaParse API tier `agentic` (or `agentic_plus` for complex
 pages) with `images_to_save: ["screenshot"]`,
 `expand: ["text","markdown","items","images_content_metadata"]`.
-Cost-optimizer allowed. Real keys deferred — UI builds against this stub + seed.
+Cost-optimizer allowed. Real keys deferred — UI builds against this stub.
 Pipeline: PDF -> LlamaParse (sentences/pages/figures) -> Extractor LLM (§1).
 
 S1 (Integration_Tracker): live path is additive only.
@@ -37,13 +37,13 @@ def llamaparse_stub(file_label: str) -> dict:
     served by convention at /static/diagrams/{diagram_id}.png (§0), absent
     file → description-only rendering (no breakage).
     """
-    label = (file_label or "seed-demo.pdf").strip() or "seed-demo.pdf"
+    label = (file_label or "document.pdf").strip() or "document.pdf"
     return {
         "file": label,
         "tier": "agentic",
         "images_to_save": ["screenshot"],
         "expand": ["text", "markdown", "items", "images_content_metadata"],
-        "markdown": f"# Parsed stub for {label}\n\nSentences/pages/figures placeholder — extractor fills concepts from seed.",
+        "markdown": f"# Parsed stub for {label}\n\nSentences/pages/figures placeholder — live extraction needs a configured provider.",
         "figures": [
             {
                 "diagram_id": "fig-p5-1",
@@ -362,7 +362,7 @@ def parse_pdf(file: str, pdf_bytes: bytes | None = None) -> dict:
     entirely (returned as mode=live + cached=True — same quality, zero
     tokens). Corrupt cache entries are ignored.
     """
-    label = (file or "seed-demo.pdf").strip() or "seed-demo.pdf"
+    label = (file or "document.pdf").strip() or "document.pdf"
     tier = config.get_llama_tier()
     if pdf_bytes is not None and len(pdf_bytes) == 0:
         pdf_bytes = None
@@ -373,7 +373,7 @@ def parse_pdf(file: str, pdf_bytes: bytes | None = None) -> dict:
         out = _with_mode(stub, "stub", reason)
         out["cached"] = False
         return out
-    # Keyless, demo-forced, or label-only (frozen /upload + seed-load path):
+    # Keyless, demo-forced, or label-only (frozen /upload path):
     # stub, no SDK import.
     if not config.is_llama_live() or pdf_bytes is None:
         stub = llamaparse_stub(label)

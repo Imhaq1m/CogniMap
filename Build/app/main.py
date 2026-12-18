@@ -1,8 +1,9 @@
 """CogniMap Steps 0-6 — FastAPI (Step 0 routes FROZEN, Steps 1-6 additive).
 
 FROZEN (Step 0): GET /, /u/{user_id}, /u/{user_id}/s/{session_id},
-  /api/health, /api/seed, /api/users, /api/sessions,
-  /api/sessions/{sid}/state|concepts|links|scenarios|trail|seed-load|files.
+  /api/health, /api/users, /api/sessions,
+  /api/sessions/{sid}/state|concepts|links|scenarios|trail|files.
+  (Demo seed removed 2026-12-18: GET /api/seed and .../seed-load deleted.)
 ADDITIVE (Step 1): POST /api/sessions/{sid}/upload|extract|confirm-selection,
   DELETE /api/sessions/{sid}/file.
 ADDITIVE (Step 2): GET /api/sessions/{sid}/l12/status,
@@ -297,7 +298,7 @@ def picker_page() -> str:
 <button class="btn primary" id="go">Continue</button></div>
 <div class="card" style="margin-top:12px"><h3>Profiles</h3>
 <div id="users"></div></div>
-<p>Seed demo: <a href="/api/seed">/api/seed</a> · Health: <a href="/api/health">/api/health</a></p></div></div></div>
+<p>Health: <a href="/api/health">/api/health</a></p></div></div></div>
 <div id="delOverlay" role="dialog" aria-modal="true" aria-labelledby="delTitle">
 <div class="modal-box" style="width:min(440px,94vw)">
 <div id="delTitleRow"><div id="delIcon">🗑</div>
@@ -468,7 +469,7 @@ async function refresh() {{
   }});
 }}
 document.getElementById('news').onclick = async () => {{
-  const file = document.getElementById('fname').value.trim() || 'seed-demo.pdf';
+  const file = document.getElementById('fname').value.trim() || 'document.pdf';
   const r = await fetch('/api/sessions', {{method:'POST', headers:{{'Content-Type':'application/json'}},
     body: JSON.stringify({{user_id:{user_id}, file, name: file}})}});
   const s = await r.json(); window.location = '/u/{user_id}/s/' + s.id;
@@ -830,11 +831,6 @@ def health():
     return out
 
 
-@app.get("/api/seed")
-def seed():
-    return JSONResponse({"concepts": llm.load_seed_concepts()})
-
-
 @app.get("/api/users")
 def api_list_users():
     return store.list_users()
@@ -1017,44 +1013,17 @@ def api_files(session_id: str, user_id: int | None = None):
     return store.list_files(session_id)
 
 
-@app.post("/api/sessions/{session_id}/seed-load")
-def api_seed_load(session_id: str, user_id: int | None = None):
-    """Demo seed via the locked parse→extract→Confirm round-trip (TODO Step 0).
-
-    Gates: session must be in steps1-2 with no concepts yet (empty
-    workspace); otherwise 400 — direct seed_concepts would bypass the
-    Confirm stage check, ≥1-main guard, parent integrity, trail init and
-    stage advance. Demo routes through parse_pdf + extract_concepts stubs
-    then confirm_selection so all guards apply.
-    """
-    s = _owned(session_id, user_id)
-    if (s.get("stage") or "") != "steps1-2":
-        raise HTTPException(400, "already locked — concepts lock after Confirm")
-    if store.list_concepts(session_id):
-        raise HTTPException(400, "session not empty — remove files to reset first")
-    label = (s.get("file") or "").strip() or "seed-demo.pdf"
-    parsed = parse.parse_pdf(label)
-    concepts = llm.extract_concepts(parsed.get("markdown", ""), parsed.get("figures"))
-    try:
-        out = store.confirm_selection(session_id, int(s["user_id"]), concepts)
-    except PermissionError as e:
-        raise HTTPException(404, str(e))
-    except (ValueError, KeyError) as e:
-        raise HTTPException(400, str(e))
-    return {**out, "session_id": session_id}
-
-
 # ---- Step 1 slice (additive) ----
 
 @app.post("/api/sessions/{session_id}/upload")
 def api_upload(session_id: str, payload: UploadIn, user_id: int | None = None):
     s = _owned(session_id, user_id)
     # Locks §6 lock: L1-3 read-only, no structural edits after Confirm.
-    # Same gate as confirm_selection/seed-load — extraction after freeze
+    # Same gate as confirm_selection — extraction after freeze
     # would break the reviewer lock check.
     if (s.get("stage") or "") != "steps1-2":
         raise HTTPException(400, "already locked — concepts lock after Confirm")
-    label = (payload.file or "").strip() or "seed-demo.pdf"
+    label = (payload.file or "").strip() or "document.pdf"
     parsed = parse.parse_pdf(label)
     session = store.add_file(session_id, label)
     return {"file": label, "parsed": parsed, "session": session,
@@ -1198,6 +1167,10 @@ def api_extract(session_id: str, user_id: int | None = None):
     model = status.get("model") or "stub"
     if status.get("fallback_reason"):
         log.warning("extract fallback %s: %s", parsed.get("file"), status.get("fallback_reason"))
+    if mode == "unavailable":
+        # Total outage (every attempted live link failed): fail closed with
+        # the exact user message — no stub concepts presented as a backup.
+        raise HTTPException(503, llm.AI_DOWN_MESSAGE)
     out: dict = {"concepts": concepts,
                  "parsed": {"file": parsed.get("file"), "pages": parsed.get("pages"),
                             "mode": parsed.get("mode", "stub"),
@@ -1208,7 +1181,7 @@ def api_extract(session_id: str, user_id: int | None = None):
         # Grill 2026-10-29: demo-forced wording drops the "connect keys"
         # tail — keys exist in demo mode, so that advice would mislead.
         if config.is_demo_forced():
-            out["warning"] = "Demo mode (stubbed) — parse/extract use the seed demo."
+            out["warning"] = "Demo mode (stubbed) — parse/extract are stubbed; no concepts extracted."
         else:
             out["warning"] = "Demo mode (stubbed) — connect keys for live parse/extract."
     return out
@@ -1283,6 +1256,9 @@ def api_l12_verify(session_id: str, payload: VerifyIn, user_id: int | None = Non
         # Server-side only; never log keys (S7).
         log.warning("l12 verify fallback %s: %s", cid,
                     eval_status.get("fallback_reason"))
+    if mode == "unavailable":
+        # Total outage: fail closed before recording any attempt/pass.
+        raise HTTPException(503, llm.AI_DOWN_MESSAGE)
     concepts = {c["id"]: c for c in store.list_concepts(session_id)}
     c = concepts.get(cid)
     bypass = bool(c) and c.get("source") == "user_added"
@@ -1410,6 +1386,9 @@ def api_l3_generate(session_id: str, user_id: int | None = None):
     if gen_status.get("fallback_reason"):
         log.warning("l3 generate fallback %s: %s", session_id,
                     gen_status.get("fallback_reason"))
+    if (gen_status.get("mode") or "stub") == "unavailable":
+        # Total outage: fail closed before creating any scenario row.
+        raise HTTPException(503, llm.AI_DOWN_MESSAGE)
     try:
         row = store.create_scenario(session_id, chunk, gen["text"],
                                     user_id=int(s["user_id"]))
@@ -1479,6 +1458,9 @@ def api_l3_submit(session_id: str, payload: L3SubmitIn, user_id: int | None = No
         # Server-side only; never log keys (S7).
         log.warning("l3 submit fallback %s/%s: %s", session_id, scn["id"],
                     ev_status.get("fallback_reason"))
+    if (ev_status.get("mode") or "stub") == "unavailable":
+        # Total outage: fail closed before recording any attempt/pass.
+        raise HTTPException(503, llm.AI_DOWN_MESSAGE)
     newly_passed: set[str] = set()
     results: list[dict] = []
     for r in ev.get("results", []):
@@ -1660,6 +1642,9 @@ def api_l5_probe(session_id: str, payload: L5ProbeIn, user_id: int | None = None
         # Server-side only; never log keys (S7).
         log.warning("l5 probe fallback %s/%s: %s", session_id, lid,
                     probe.get("fallback_reason"))
+    if (probe.get("mode") or "stub") == "unavailable":
+        # Total outage: fail closed before probe_submit records anything.
+        raise HTTPException(503, llm.AI_DOWN_MESSAGE)
     try:
         link = store.probe_submit(session_id, lid, why, fail, ev, user_id=user_id)
     except PermissionError as e:

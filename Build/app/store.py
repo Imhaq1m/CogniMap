@@ -421,7 +421,7 @@ def list_current_files(session_id: str) -> list[dict]:
 
 def add_file(session_id: str, filename: str) -> dict:
     """Upload path: insert session_files row tagged with current iteration; sessions.file mirrors primary."""
-    label = (filename or "").strip() or "seed-demo.pdf"
+    label = (filename or "").strip() or "document.pdf"
     cur = get_iteration(session_id)
     now = _now()
     con = connect()
@@ -1309,7 +1309,7 @@ def seed_concepts(
 
     M3 gate (§0/§6/§8): the 3-arg form verifies sessions.user_id==user_id
     (never session_id alone). The 2-arg form is test-only; prod routes must
-    go through confirm_selection / confirm_phase2 / seed-load.
+    go through confirm_selection / confirm_phase2.
     """
     if concepts is None and isinstance(user_id_or_concepts, list):
         items = user_id_or_concepts

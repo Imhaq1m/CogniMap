@@ -69,9 +69,9 @@ def test_demo_forces_stub_with_keys(monkeypatch):
     assert config.stub_default_reason() == "demo-forced (COGNIMAP_MODE=demo)"
 
 
-def test_demo_extract_uses_seed_without_network(monkeypatch):
-    # The whole point: keys present, demo on, extract answers from seed.json
-    # and the transport is never touched.
+def test_demo_extract_empty_without_network(monkeypatch):
+    # The whole point: keys present, demo on, extract is stubbed (demo seed
+    # removed -> no concepts) and the transport is never touched.
     monkeypatch.setenv("COGNIMAP_MODE", "demo")
     _set_keys(monkeypatch)
     monkeypatch.setattr(
@@ -81,13 +81,8 @@ def test_demo_extract_uses_seed_without_network(monkeypatch):
     st = llm.extract_concepts_with_status("any markdown", [])
     assert st["mode"] == "stub"
     assert st["fallback_reason"] == "demo-forced (COGNIMAP_MODE=demo)"
-    # Stub reshapes the seed (drops refs for figures not in the input), so
-    # compare against the stub transform, not the raw JSON.
-    assert st["concepts"] == llm._stub_extract_concepts("any markdown", [])
-    assert [c["concept_id"] for c in st["concepts"]] == [
-        c["concept_id"] for c in llm.load_seed_concepts()
-    ]
-    parsed = parse.parse_pdf("seed-demo.pdf", pdf_bytes=None)
+    assert st["concepts"] == llm._stub_extract_concepts("any markdown", []) == []
+    parsed = parse.parse_pdf("document.pdf", pdf_bytes=None)
     assert parsed["mode"] == "stub"
     assert parsed["fallback_reason"] == "demo-forced (COGNIMAP_MODE=demo)"
 
@@ -104,19 +99,20 @@ def test_demo_health_and_badge(monkeypatch):
 
 
 def test_demo_extract_warning_drops_key_advice(monkeypatch):
-    # Seed a session through the real pipeline, then extract in demo mode:
+    # Create a session through the real pipeline, then extract in demo mode:
     # warning must not tell the presenter to "connect keys" they already have.
     monkeypatch.setenv("COGNIMAP_MODE", "demo")
     _set_keys(monkeypatch)
     uid = client.post("/api/users", json={"name": "demo-mode-user"}).json()["id"]
     sid = client.post(
-        "/api/sessions", json={"user_id": uid, "file": "seed-demo.pdf"}
+        "/api/sessions", json={"user_id": uid, "file": "document.pdf"}
     ).json()["id"]
     r = client.post(f"/api/sessions/{sid}/extract?user_id={uid}")
     body = r.json()
     assert body["mode"] == "stub"
+    assert body["concepts"] == []
     assert "connect keys" not in body.get("warning", "")
-    assert "seed demo" in body.get("warning", "")
+    assert "stubbed" in body.get("warning", "")
 
 
 def test_auto_keyless_unchanged(monkeypatch):

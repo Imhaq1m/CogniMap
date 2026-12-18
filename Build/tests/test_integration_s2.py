@@ -1,7 +1,7 @@
 """S2 integration tests (Integration_Tracker S2 / S8 ride-along).
 
 Keyless CI stays green: stub + blue-bypass assertions always run; live tests
-skip without keys; fallback tests force bad-key/bad-JSON -> stub + mode=stub;
+skip without keys; outage tests force bad-key/bad-JSON -> mode=unavailable;
 a mocked live chain covers the full seed -> L3 transition without network.
 Isolated DB pattern mirrors tests/test_locks.py:14.
 """
@@ -30,7 +30,7 @@ def mk_user(prefix="s2"):
     return store.get_or_create_user(f"{prefix}-{uuid.uuid4().hex[:6]}")
 
 
-def mk_session(uid, file="seed-demo.pdf"):
+def mk_session(uid, file="document.pdf"):
     return store.create_session(uid, file)
 
 
@@ -229,9 +229,9 @@ def test_validate_paraphrase_eval_shape():
         })
 
 
-# ---- fallback: bad key / bad JSON -> stub + mode=stub, never 502 ----
+# ---- outage: bad key / bad JSON -> mode=unavailable fail-closed ----
 
-def test_fallback_bad_key_goes_stub(monkeypatch):
+def test_fallback_bad_key_unavailable_no_pass(monkeypatch):
     u = mk_user("fkU")
     s = mk_session(u["id"])
     sid = s["id"]
@@ -245,17 +245,20 @@ def test_fallback_bad_key_goes_stub(monkeypatch):
     st = llm.evaluate_paraphrase_with_status(
         sid, "m1", "my own words", user_id=u["id"]
     )
-    assert st["mode"] == "stub" and st["model"] == "stub"
+    # Attempted chain exhausted: fail closed, never a stub pass.
+    assert st["mode"] == "unavailable" and st["model"] == "unavailable"
     assert "RuntimeError" in st["fallback_reason"]
-    assert st["evaluation"]["passed"] is True  # lenient stub keeps demo alive
+    assert st["evaluation"]["passed"] is False
+    assert st["evaluation"]["feedback"] == llm.AI_DOWN_MESSAGE
+    # Route: HTTP 503 with the exact message, and nothing recorded/passed.
     r = client.post(f"/api/sessions/{sid}/l12/verify", params={"user_id": u["id"]},
                     json={"concept_id": "m1", "paraphrase": "my own words"})
-    assert r.status_code == 200
-    j = r.json()
-    assert j["mode"] == "stub" and "stubbed" in j["warning"].lower()
+    assert r.status_code == 503
+    assert r.json()["detail"] == llm.AI_DOWN_MESSAGE
+    assert store.l12_status(sid)["completed"] == 0
 
 
-def test_fallback_bad_json_goes_stub(monkeypatch):
+def test_fallback_bad_json_unavailable_no_pass(monkeypatch):
     u = mk_user("fjU")
     s = mk_session(u["id"])
     sid = s["id"]
@@ -265,9 +268,10 @@ def test_fallback_bad_json_goes_stub(monkeypatch):
     st = llm.evaluate_paraphrase_with_status(
         sid, "m1", "my own words", user_id=u["id"]
     )
-    assert st["mode"] == "stub"
+    assert st["mode"] == "unavailable" and st["model"] == "unavailable"
     assert st["fallback_reason"]
-    assert st["evaluation"]["passed"] is True
+    assert st["evaluation"]["passed"] is False
+    assert st["evaluation"]["feedback"] == llm.AI_DOWN_MESSAGE
 
 
 def test_live_fail_is_not_replaced_by_stub(monkeypatch):
@@ -340,13 +344,13 @@ def test_l12_js_shows_stub_warning_additively():
     assert "j.bypass" in js and "warning_ack" in js
 
 
-def test_seed_100_keyless_triggers_l3(monkeypatch):
+def test_keyless_100_triggers_l3(monkeypatch):
     for k in ("LLAMA_CLOUD_API_KEY", "OPENCODE_API_KEY", "DEEPSEEK_API_KEY"):
         monkeypatch.delenv(k, raising=False)
     u = mk_user("seedU")
     s = mk_session(u["id"])
     sid = s["id"]
-    mains = [c for c in llm.load_seed_concepts() if c.get("kind") == "main"]
+    mains = [main_row(f"m{i}") for i in range(1, 6)] + [blue_row("b1")]
     r = client.post(f"/api/sessions/{sid}/confirm-selection",
                     params={"user_id": u["id"]},
                     json={"concepts": mains})
@@ -371,7 +375,7 @@ def test_seed_100_keyless_triggers_l3(monkeypatch):
     for t in rows:
         pay = json.loads(t["payload"])
         assert "paraphrase" in pay and "feedback" in pay
-        if t["concept_id"] == "c6":
+        if t["concept_id"] == "b1":
             assert pay["warning_ack"] and pay["user_explanation"]
             assert "accuracy" not in pay and "originality" not in pay
         else:
@@ -379,11 +383,11 @@ def test_seed_100_keyless_triggers_l3(monkeypatch):
             assert "warning_ack" not in pay
 
 
-def test_live_style_seed_100_mocked_triggers_l3(monkeypatch):
+def test_live_style_100_mocked_triggers_l3(monkeypatch):
     u = mk_user("liveU")
     s = mk_session(u["id"])
     sid = s["id"]
-    mains = [c for c in llm.load_seed_concepts() if c.get("kind") == "main"]
+    mains = [main_row(f"m{i}") for i in range(1, 6)] + [blue_row("b1")]
     client.post(f"/api/sessions/{sid}/confirm-selection",
                 params={"user_id": u["id"]},
                 json={"concepts": mains})
@@ -397,7 +401,7 @@ def test_live_style_seed_100_mocked_triggers_l3(monkeypatch):
     monkeypatch.setattr(llm, "_llm_generate", fake)
     out = live_verifies(sid, u["id"], [c["concept_id"] for c in mains])
     extracted = [c for c in mains if c.get("source") != "user_added"]
-    assert len(calls) == len(extracted)  # blue c6 never reaches the model
+    assert len(calls) == len(extracted)  # blue b1 never reaches the model
     for c, v in zip(mains, out):
         if c.get("source") == "user_added":
             assert v["mode"] == "bypass"
